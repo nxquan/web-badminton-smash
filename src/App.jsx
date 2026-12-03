@@ -553,6 +553,12 @@ export default function App() {
   }, [runToastMutation])
 
   const handleDeleteRoomExpense = useCallback((id) => {
+    const target = roomExpenses.find((item) => item.id === id)
+    if (target?.isSettled) {
+      toast.warning('Phiên chi phí đã thanh toán không thể xoá.')
+      return
+    }
+
     setRoomExpenses((prev) => {
       const next = prev.filter((item) => item.id !== id)
       try {
@@ -571,7 +577,7 @@ export default function App() {
         }
       )
     }
-  }, [runToastMutation])
+  }, [roomExpenses, runToastMutation])
 
   const handleNewSession = useCallback(() => {
     setNewSessionDate(new Date().toISOString().split('T')[0])

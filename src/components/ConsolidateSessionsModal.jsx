@@ -1,9 +1,8 @@
 import { useState, useMemo, useEffect, Fragment } from 'react'
 import { createPortal } from 'react-dom'
 import html2canvas from 'html2canvas'
-import { Download, X, QrCode, Check, Calendar, Users, Wallet, FileText, Calculator, ChevronDown, ChevronUp } from 'lucide-react'
+import { Download, X, Check, Calendar, Users, Wallet, FileText, Calculator, ChevronDown, ChevronUp } from 'lucide-react'
 import { formatMoney, calculateTotals, getEntryLabel, sortPlayerNames } from '../constants'
-import paymentQrImage from '../files/qr-code.jpeg'
 
 const WEEKDAY_LABELS = ['Chủ Nhật', 'Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6', 'Thứ 7']
 
@@ -182,7 +181,6 @@ export default function ConsolidateSessionsModal({ sessions = [], players = [], 
   }, [normalizedSessions, allPlayerNames])
 
   const [transferTo, setTransferTo] = useState(defaultTransferTo)
-  const [includeQrCode, setIncludeQrCode] = useState(true)
   const [settledPlayers, setSettledPlayers] = useState([])
   const [exportingImage, setExportingImage] = useState(false)
   const [collapsedSessions, setCollapsedSessions] = useState({})
@@ -230,8 +228,6 @@ export default function ConsolidateSessionsModal({ sessions = [], players = [], 
     wrapper.style.padding = '20px'
     wrapper.style.fontFamily = "'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif"
     wrapper.style.boxSizing = 'border-box'
-
-    const showQrCode = Boolean(transferTo && includeQrCode)
 
     wrapper.innerHTML = `
       <div style="background: #FFFFFF; border-radius: 20px; overflow: hidden; box-shadow: 0 20px 40px rgba(0,0,0,0.12); border: 1.5px solid #E2E8F0;">
@@ -379,21 +375,18 @@ export default function ConsolidateSessionsModal({ sessions = [], players = [], 
             </table>
           </div>
 
-          <!-- Section III: Payment QR Code & Footer -->
-          ${showQrCode ? `
-            <div style="background: linear-gradient(135deg, #F8FAFC 0%, #F1F5F9 100%); border: 1.5px solid #CBD5E1; border-radius: 14px; padding: 14px 18px; display: flex; align-items: center; justify-content: space-between; gap: 16px;">
-              <div>
-                <div style="font-size: 0.75rem; font-weight: 800; color: #15803D; letter-spacing: 0.05em; text-transform: uppercase;">
-                  📲 THÔNG TIN CHUYỂN KHOẢN TỔNG
-                </div>
-                <div style="font-size: 0.95rem; font-weight: 800; color: #0F172A; margin-top: 2px;">
-                  Chuyển khoản gộp cho: <span style="color: #16A34A;">${transferTo}</span>
-                </div>
-                <div style="font-size: 0.78rem; color: #64748B; margin-top: 4px;">
-                  Nội dung CK: <strong style="color: #0F172A;">[Tên_Của_Bạn] Gui tien cau long gop (${normalizedSessions.length} phien)</strong>
-                </div>
+          <!-- Section III: Payment Transfer Info & Footer -->
+          ${transferTo ? `
+            <div style="background: linear-gradient(135deg, #F8FAFC 0%, #F1F5F9 100%); border: 1.5px solid #CBD5E1; border-radius: 14px; padding: 14px 18px;">
+              <div style="font-size: 0.75rem; font-weight: 800; color: #15803D; letter-spacing: 0.05em; text-transform: uppercase;">
+                📲 THÔNG TIN CHUYỂN KHOẢN TỔNG
               </div>
-              <img src="${paymentQrImage}" alt="QR Code" style="width: 90px; height: 90px; object-fit: cover; border-radius: 10px; border: 2px solid #FFFFFF; box-shadow: 0 4px 12px rgba(0,0,0,0.15);" />
+              <div style="font-size: 0.95rem; font-weight: 800; color: #0F172A; margin-top: 2px;">
+                Chuyển khoản gộp cho: <span style="color: #16A34A;">${transferTo}</span>
+              </div>
+              <div style="font-size: 0.78rem; color: #64748B; margin-top: 4px;">
+                Nội dung CK: <strong style="color: #0F172A;">[Tên_Của_Bạn] Gui tien cau long gop (${normalizedSessions.length} phien)</strong>
+              </div>
             </div>
           ` : ''}
 
@@ -759,7 +752,7 @@ export default function ConsolidateSessionsModal({ sessions = [], players = [], 
             gap: 12,
           }}
         >
-          {/* Transfer Recipient & QR Code Selection Toolbar Row */}
+          {/* Transfer Recipient Selection Toolbar Row */}
           <div
             style={{
               padding: '10px 14px',
@@ -796,64 +789,6 @@ export default function ConsolidateSessionsModal({ sessions = [], players = [], 
                 })}
               </div>
             </div>
-
-            {/* Toggle Switch for QR Code */}
-            <button
-              type="button"
-              onClick={() => {
-                const nextState = !Boolean(transferTo && includeQrCode)
-                if (nextState) {
-                  setIncludeQrCode(true)
-                  if (!transferTo) setTransferTo(defaultTransferTo || allPlayerNames[0] || '')
-                } else {
-                  setIncludeQrCode(false)
-                }
-              }}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '8px',
-                padding: '4px 12px',
-                borderRadius: '999px',
-                fontSize: '0.78rem',
-                fontWeight: 700,
-                cursor: 'pointer',
-                border: (transferTo && includeQrCode) ? '1.5px solid #22C55E' : '1.5px solid #CBD5E1',
-                background: '#FFFFFF',
-                color: (transferTo && includeQrCode) ? '#15803D' : '#64748B',
-                boxShadow: (transferTo && includeQrCode) ? '0 2px 8px rgba(34, 197, 94, 0.2)' : 'none',
-                transition: 'all 0.2s ease',
-                flexShrink: 0,
-              }}
-            >
-              <QrCode size={14} color={(transferTo && includeQrCode) ? '#16A34A' : '#64748B'} />
-              <span>Kèm QR Bill</span>
-              <span
-                style={{
-                  width: '28px',
-                  height: '16px',
-                  borderRadius: '999px',
-                  background: (transferTo && includeQrCode) ? '#16A34A' : '#CBD5E1',
-                  position: 'relative',
-                  display: 'inline-block',
-                  transition: 'background 0.2s ease',
-                }}
-              >
-                <span
-                  style={{
-                    width: '12px',
-                    height: '12px',
-                    borderRadius: '50%',
-                    background: '#FFFFFF',
-                    position: 'absolute',
-                    top: '2px',
-                    left: (transferTo && includeQrCode) ? '14px' : '2px',
-                    transition: 'left 0.2s ease',
-                    boxShadow: '0 1px 3px rgba(0,0,0,0.25)',
-                  }}
-                />
-              </span>
-            </button>
           </div>
 
           {/* Action Buttons Row */}

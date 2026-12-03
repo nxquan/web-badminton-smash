@@ -1,8 +1,7 @@
 import { useEffect, useMemo, useState, Fragment } from 'react'
 import html2canvas from 'html2canvas'
-import { Download, Copy, Image as ImageIcon, ArrowLeft, Pencil, QrCode, Check, Receipt, Calculator, Calendar } from 'lucide-react'
+import { Download, Copy, Image as ImageIcon, ArrowLeft, Pencil, Check, Receipt, Calculator, Calendar } from 'lucide-react'
 import { formatMoney, calculateTotals, getEntryLabel, sortPlayerNames, sortExpenseTypes } from '../constants'
-import paymentQrImage from '../files/qr-code.jpeg'
 
 const BADMINTON_EXPENSE_TYPES = new Set(['san', 'cau', 'tra-da'])
 
@@ -97,7 +96,6 @@ export default function SessionResult({ session, expenseTypes, onBack, onUpdateS
   }, [normalizedEntries, allInvolvedPlayers])
   const [activeResultTab, setActiveResultTab] = useState('entries')
   const [transferTo, setTransferTo] = useState(defaultTransferTo)
-  const [includeQrCode, setIncludeQrCode] = useState(true)
   const [settledPlayers, setSettledPlayers] = useState(session.settledPlayers || [])
   const [exportingImage, setExportingImage] = useState(false)
   const [copyingImage, setCopyingImage] = useState(false)
@@ -196,7 +194,6 @@ export default function SessionResult({ session, expenseTypes, onBack, onUpdateS
     if (!canChangeTransferTo) return
     const nextVal = transferTo === name ? '' : name
     setTransferTo(nextVal)
-    if (nextVal) setIncludeQrCode(true)
     try {
       localStorage.setItem(`session.transferTo.${session.id}`, nextVal)
     } catch (e) {
@@ -217,7 +214,6 @@ export default function SessionResult({ session, expenseTypes, onBack, onUpdateS
 
   const generateBillImage = async () => {
     const totalHours = (normalizedEntries || []).reduce((s, e) => s + (Number(e.hours) || 0), 0)
-    const showQrCode = Boolean(transferTo && includeQrCode)
 
     const wrapper = document.createElement('div')
     wrapper.style.position = 'absolute'
@@ -364,19 +360,13 @@ export default function SessionResult({ session, expenseTypes, onBack, onUpdateS
             </table>
           </div>
 
-          ${showQrCode ? `
-            <!-- Bottom Payment QR & Transfer Info -->
-            <div style="background: linear-gradient(135deg, #F8FAFC 0%, #F1F5F9 100%); border: 1.5px solid #E2E8F0; border-radius: 14px; padding: 14px 18px; display: flex; align-items: center; justify-content: space-between; gap: 16px;">
-              <div style="flex: 1;">
-                <div style="font-size: 0.9rem; font-weight: 800; color: #0F172A; margin-bottom: 4px;">📲 THANH TOÁN CHUYỂN KHOẢN NHANH</div>
-                <div style="font-size: 0.8rem; color: #475569; line-height: 1.4;">
-                  Vui lòng chuyển khoản chi phí phiên cầu cho <strong>${transferTo}</strong>.<br/>
-                  Cú pháp CK: <code style="background: #E2E8F0; padding: 2px 7px; border-radius: 6px; color: #0F172A; font-weight: 800; word-break: break-word;">${transferTo} Cau Long ${session.date || ''}</code>
-                </div>
-              </div>
-              <div style="background: #FFFFFF; padding: 6px; border-radius: 12px; border: 1px solid #CBD5E1; box-shadow: 0 4px 12px rgba(0,0,0,0.06); text-align: center;">
-                <img id="export-bill-qr" src="${paymentQrImage}" alt="QR Thanh toán" style="width: 115px; height: 115px; object-fit: contain; display: block; border-radius: 8px;" />
-                <div style="font-size: 0.68rem; font-weight: 800; color: #16A34A; margin-top: 3px;">Quét QR CK</div>
+          ${transferTo ? `
+            <!-- Bottom Payment Transfer Info -->
+            <div style="background: linear-gradient(135deg, #F8FAFC 0%, #F1F5F9 100%); border: 1.5px solid #E2E8F0; border-radius: 14px; padding: 14px 18px;">
+              <div style="font-size: 0.9rem; font-weight: 800; color: #0F172A; margin-bottom: 4px;">📲 THANH TOÁN CHUYỂN KHOẢN NHANH</div>
+              <div style="font-size: 0.8rem; color: #475569; line-height: 1.4;">
+                Vui lòng chuyển khoản chi phí phiên cầu cho <strong>${transferTo}</strong>.<br/>
+                Cú pháp CK: <code style="background: #E2E8F0; padding: 2px 7px; border-radius: 6px; color: #0F172A; font-weight: 800; word-break: break-word;">${transferTo} Cau Long ${session.date || ''}</code>
               </div>
             </div>
           ` : ''}
@@ -390,15 +380,6 @@ export default function SessionResult({ session, expenseTypes, onBack, onUpdateS
     `
 
     document.body.appendChild(wrapper)
-
-    // Ensure QR image is loaded before canvas render
-    const qrImg = wrapper.querySelector('#export-bill-qr')
-    if (qrImg && !qrImg.complete) {
-      await new Promise((resolve) => {
-        qrImg.onload = resolve
-        qrImg.onerror = resolve
-      })
-    }
 
     try {
       const canvas = await html2canvas(wrapper, {
@@ -794,66 +775,6 @@ export default function SessionResult({ session, expenseTypes, onBack, onUpdateS
                   </span>
                 )}
               </div>
-
-              {/* Custom Toggle Switch for QR Code */}
-              <button
-                type="button"
-                onClick={() => {
-                  const nextState = !Boolean(transferTo && includeQrCode)
-                  if (nextState) {
-                    setIncludeQrCode(true)
-                    if (!transferTo) setTransferTo(defaultTransferTo || participants[0] || '')
-                  } else {
-                    setIncludeQrCode(false)
-                  }
-                }}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '8px',
-                  padding: '5px 12px',
-                  borderRadius: '999px',
-                  fontSize: '0.8rem',
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                  border: (transferTo && includeQrCode) ? '1.5px solid var(--color-court-green)' : '1.5px solid var(--border)',
-                  background: 'var(--card-bg)',
-                  color: (transferTo && includeQrCode) ? 'var(--color-court-green)' : 'var(--text-secondary)',
-                  boxShadow: (transferTo && includeQrCode) ? '0 2px 8px rgba(34, 197, 94, 0.2)' : 'none',
-                  transition: 'all 0.2s ease',
-                  userSelect: 'none',
-                }}
-              >
-                <QrCode size={15} color={(transferTo && includeQrCode) ? 'var(--color-court-green)' : 'var(--text-secondary)'} />
-                <span>Kèm mã QR Bill</span>
-
-                {/* Switch Indicator */}
-                <span
-                  style={{
-                    width: '32px',
-                    height: '18px',
-                    borderRadius: '999px',
-                    background: (transferTo && includeQrCode) ? 'var(--color-court-green)' : 'var(--border)',
-                    position: 'relative',
-                    display: 'inline-block',
-                    transition: 'background 0.2s ease',
-                  }}
-                >
-                  <span
-                    style={{
-                      width: '14px',
-                      height: '14px',
-                      borderRadius: '50%',
-                      background: '#FFFFFF',
-                      position: 'absolute',
-                      top: '2px',
-                      left: (transferTo && includeQrCode) ? '16px' : '2px',
-                      transition: 'left 0.2s ease',
-                      boxShadow: '0 1px 3px rgba(0,0,0,0.25)',
-                    }}
-                  />
-                </span>
-              </button>
             </div>
 
             <div className="people-picker">

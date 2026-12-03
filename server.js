@@ -688,6 +688,10 @@ app.put('/api/room-expenses/:id', async (req, res) => {
 app.delete('/api/room-expenses/:id', async (req, res) => {
   try {
     const { id } = req.params
+    const existing = await roomExpenses.findOne({ id })
+    if (existing?.isSettled) {
+      return res.status(400).json({ error: 'Phiên chi phí đã thanh toán không thể xoá' })
+    }
     const result = await roomExpenses.deleteOne({ id })
     res.json({ ok: true, deletedCount: result.deletedCount })
   } catch (err) {
