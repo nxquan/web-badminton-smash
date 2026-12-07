@@ -64,54 +64,63 @@ function getMonthKey(date) {
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`
 }
 
-function isSessionFullySettled(session, idToNameMap = {}) {
-  if (!session || !session.entries || session.entries.length === 0) return true
-  const totals = calculateTotals(session.entries || [])
-  const settledList = (session.settledPlayers || []).map(String)
-  const transferTo = session.transferTo || ''
-
-  const sessionParticipantsSet = new Set()
-  const nameToIdMap = {}
-
-  for (const e of session.entries || []) {
-    for (const p of e.people || []) {
-      const pId = typeof p === 'object' ? String(p.id || p.name || '') : String(p)
-      const pName = typeof p === 'object' ? (p.name || p.id) : (idToNameMap[pId] || pId)
-      if (pName) {
-        sessionParticipantsSet.add(pName)
-        if (pId) nameToIdMap[pName] = pId
-      }
+// Compute settlement status for a session. Everything is normalized to player
+// NAMES before splitting: in app state `payer` is an id string while `people`
+// are {id, name} objects, so mixing raw values makes calculateTotals key the
+// same person under two different keys (and a payer's share reads as 0).
+function getSessionSettlementStatus(session, idToNameMap = {}) {
+  const toName = (value) => {
+    if (!value && value !== 0) return ''
+    if (typeof value === 'object') {
+      return String(value.name || idToNameMap[String(value.id)] || value.id || '').trim()
     }
+    const raw = String(value).trim()
+    return idToNameMap[raw] || raw
   }
+  const toId = (value) => (typeof value === 'object' ? String(value.id || value.name || '') : String(value))
 
-  const sessionParticipantList = Array.from(sessionParticipantsSet)
-  const totalCount = sessionParticipantList.length
-  if (totalCount === 0) return true
+  const nameToId = {}
+  const entries = (session?.entries || []).map((entry) => {
+    for (const p of entry.people || []) {
+      const name = toName(p)
+      if (name) nameToId[name] = toId(p)
+    }
+    return {
+      ...entry,
+      payer: toName(entry.payer),
+      people: (entry.people || []).map(toName).filter(Boolean),
+    }
+  })
+
+  const totals = calculateTotals(entries)
+  const participants = [...new Set(entries.flatMap((e) => e.people))]
+  const settledList = (session?.settledPlayers || []).map(String)
+  const transferTo = toName(session?.transferTo || '')
 
   let settledCount = 0
-  for (const name of sessionParticipantList) {
-    const pId = nameToIdMap[name] || name
-
-    const isTransferTarget = Boolean(transferTo && (transferTo === name || transferTo === pId))
-    const isExplicitlySettled = settledList.includes(name) || (pId && settledList.includes(pId))
-
-    const paidUpfront = (session.entries || [])
-      .filter((e) => {
-        const payerKey = typeof e.payer === 'object' ? (e.payer.name || e.payer.id) : e.payer
-        return payerKey === name || payerKey === pId
-      })
+  const unsettledMembers = []
+  for (const name of participants) {
+    const pId = nameToId[name] || name
+    const isTransferTarget = Boolean(transferTo && transferTo === name)
+    const isExplicitlySettled = settledList.includes(name) || settledList.includes(pId)
+    const paid = entries
+      .filter((e) => e.payer === name)
       .reduce((sum, e) => sum + (Number(e.amount) || 0), 0)
+    const owe = (totals[name] || 0) - paid
 
-    const share = (totals[pId] !== undefined ? totals[pId] : totals[name]) || 0
-    const owe = share - paidUpfront
-
-    const isSettled = isTransferTarget || isExplicitlySettled || owe <= 0
-    if (isSettled) {
+    if (isTransferTarget || isExplicitlySettled || owe <= 1e-9) {
       settledCount += 1
+    } else {
+      unsettledMembers.push(name)
     }
   }
 
-  return settledCount === totalCount
+  const totalCount = participants.length
+  return { settledCount, totalCount, unsettledMembers, isFullySettled: settledCount === totalCount }
+}
+
+function isSessionFullySettled(session, idToNameMap = {}) {
+  return getSessionSettlementStatus(session, idToNameMap).isFullySettled
 }
 
 export default function SessionHistory({ sessions, players = [], expenseTypes, onView, onDelete }) {
@@ -495,58 +504,8 @@ export default function SessionHistory({ sessions, players = [], expenseTypes, o
                           })
                           .filter(Boolean)
 
-                        // Calculate payment settlement status (Đã thanh toán / Tổng số người chơi)
-                        const settledList = (session.settledPlayers || []).map(String)
-                        const transferTo = session.transferTo || ''
-
-                        // Collect unique participant names/IDs for this session
-                        const sessionParticipantsSet = new Set()
-                        const nameToIdMap = {}
-
-                        for (const e of session.entries || []) {
-                          for (const p of e.people || []) {
-                            const pId = typeof p === 'object' ? String(p.id || p.name || '') : String(p)
-                            const pName = typeof p === 'object' ? (p.name || p.id) : (idToNameMap[pId] || pId)
-                            if (pName) {
-                              sessionParticipantsSet.add(pName)
-                              if (pId) nameToIdMap[pName] = pId
-                            }
-                          }
-                        }
-
-                        const sessionParticipantList = Array.from(sessionParticipantsSet)
-                        const totalCount = sessionParticipantList.length
-
-                        let settledCount = 0
-                        const unsettledMembers = []
-
-                        for (const name of sessionParticipantList) {
-                          const pId = nameToIdMap[name] || name
-
-                          const isTransferTarget = Boolean(transferTo && (transferTo === name || transferTo === pId))
-                          const isExplicitlySettled = settledList.includes(name) || (pId && settledList.includes(pId))
-
-                          // Calculate upfront payments vs share spent
-                          const paidUpfront = (session.entries || [])
-                            .filter((e) => {
-                              const payerKey = typeof e.payer === 'object' ? (e.payer.name || e.payer.id) : e.payer
-                              return payerKey === name || payerKey === pId
-                            })
-                            .reduce((sum, e) => sum + (Number(e.amount) || 0), 0)
-
-                          const share = (totals[pId] !== undefined ? totals[pId] : totals[name]) || 0
-                          const owe = share - paidUpfront
-
-                          const isSettled = isTransferTarget || isExplicitlySettled || owe <= 0
-
-                          if (isSettled) {
-                            settledCount += 1
-                          } else {
-                            unsettledMembers.push(name)
-                          }
-                        }
-
-                        const isFullySettled = totalCount > 0 ? settledCount === totalCount : true
+                        // Payment settlement status (đã thanh toán / tổng số người chơi)
+                        const { settledCount, totalCount, unsettledMembers, isFullySettled } = getSessionSettlementStatus(session, idToNameMap)
                         const isSelected = selectedSessionIds.includes(session.id)
 
                         return (
