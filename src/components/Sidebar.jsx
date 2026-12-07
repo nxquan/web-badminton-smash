@@ -1,5 +1,16 @@
 import React from 'react'
-import { Home, Calendar, Trophy, Users, UserCheck, CreditCard, BarChart3, Settings, Sun, Moon, Monitor, Building2 } from 'lucide-react'
+import { Home, Calendar, Users, UserCheck, CreditCard, BarChart3, Settings, Sun, Moon, Monitor, Building2 } from 'lucide-react'
+
+const groupLabelStyle = {
+  fontSize: '0.75rem',
+  fontWeight: 800,
+  color: 'var(--text-secondary)',
+  textTransform: 'uppercase',
+  letterSpacing: '0.05em',
+  padding: '12px 4px 4px',
+  marginTop: '4px',
+  borderTop: '1px solid var(--border)',
+}
 
 export default function Sidebar({ onSelectMenu, currentView = 'sessions', theme = 'system', onSelectTheme, className = '' }) {
   return (
@@ -13,14 +24,7 @@ export default function Sidebar({ onSelectMenu, currentView = 'sessions', theme 
         </button>
       </div>
 
-      <div className="sidebar-section">
-        <button
-          className={`sidebar-menu-btn ${currentView === 'room-expenses' ? 'active' : ''}`}
-          onClick={() => onSelectMenu && onSelectMenu('room-expenses')}
-        >
-          <Building2 size={18} /> Chi phí trọ
-        </button>
-      </div>
+      <div className="sidebar-group-label" style={groupLabelStyle}>🏸 Cầu lông</div>
 
       <div className="sidebar-section">
         <button
@@ -28,15 +32,6 @@ export default function Sidebar({ onSelectMenu, currentView = 'sessions', theme 
           onClick={() => onSelectMenu && onSelectMenu('sessions')}
         >
           <Calendar size={18} /> Phiên cầu
-        </button>
-      </div>
-
-      <div className="sidebar-section">
-        <button
-          className={`sidebar-menu-btn ${currentView === 'match-history' ? 'active' : ''}`}
-          onClick={() => onSelectMenu && onSelectMenu('match-history')}
-        >
-          <Trophy size={18} /> Lịch sử thi đấu
         </button>
       </div>
 
@@ -78,6 +73,17 @@ export default function Sidebar({ onSelectMenu, currentView = 'sessions', theme 
           onClick={() => onSelectMenu && onSelectMenu('stats')}
         >
           <BarChart3 size={18} /> Bảng xếp hạng
+        </button>
+      </div>
+
+      <div className="sidebar-group-label" style={groupLabelStyle}>🧩 Tùm lum</div>
+
+      <div className="sidebar-section">
+        <button
+          className={`sidebar-menu-btn ${currentView === 'room-expenses' ? 'active' : ''}`}
+          onClick={() => onSelectMenu && onSelectMenu('room-expenses')}
+        >
+          <Building2 size={18} /> Chi phí trọ
         </button>
       </div>
 
@@ -157,6 +163,3 @@ export default function Sidebar({ onSelectMenu, currentView = 'sessions', theme 
     </aside>
   )
 }
-
-
-
