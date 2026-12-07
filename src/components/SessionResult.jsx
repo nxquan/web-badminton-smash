@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, Fragment } from 'react'
 import { createPortal } from 'react-dom'
+import { useModalClose } from '../hooks/useModalClose'
 import html2canvas from 'html2canvas'
 import { Download, Eye, Copy, Image as ImageIcon, ArrowLeft, Pencil, Check, Receipt, Calculator, Calendar } from 'lucide-react'
 import { formatMoney, calculateTotals, formatEntryPerPerson, getEntryLabel, sortPlayerNames, sortExpenseTypes } from '../constants'
@@ -444,14 +445,7 @@ export default function SessionResult({ session, expenseTypes, onBack, onUpdateS
   }
 
   // Close preview with Escape; release the object URL if the component unmounts while open
-  useEffect(() => {
-    if (!billPreviewUrl) return undefined
-    const onKeyDown = (e) => {
-      if (e.key === 'Escape') closeBillPreview()
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [billPreviewUrl])
+  useModalClose({ isOpen: Boolean(billPreviewUrl), onClose: closeBillPreview })
 
   const billPreviewUrlRef = useRef('')
   billPreviewUrlRef.current = billPreviewUrl

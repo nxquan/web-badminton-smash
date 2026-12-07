@@ -1,5 +1,6 @@
 import { useEffect, useId, useMemo, useState, useCallback, useRef, Fragment } from 'react'
 import { createPortal } from 'react-dom'
+import { useModalClose, isSameData } from '../hooks/useModalClose'
 import { Calendar } from 'lucide-react'
 import { PLAYERS, DEFAULT_PAYER, formatMoney, calculateTotals, getEntryLabel, sortExpenseTypes, sortPlayerNames, shouldResetPeopleSelection } from '../constants'
 import PlayerAvatar from './PlayerAvatar'
@@ -635,7 +636,7 @@ function PayerPicker({ value, players = [], onSelect }) {
 }
 
 
-function EntryForm({ onAdd, lastPeople, lastPayer, lastType, players = [], names = [], expenseTypes, combos = [], badmintonPlayers = [], onAddName, onAddExpenseType, onAdded }) {
+function EntryForm({ onAdd, lastPeople, lastPayer, lastType, players = [], names = [], expenseTypes, combos = [], badmintonPlayers = [], onAddName, onAddExpenseType, onAdded, onDirtyChange }) {
   const [type, setType] = useState(lastType)
   const [hours, setHours] = useState(type === 'san' ? '2' : '')
   const [amount, setAmount] = useState(type === 'san' ? 240 : '')
@@ -646,6 +647,15 @@ function EntryForm({ onAdd, lastPeople, lastPayer, lastType, players = [], names
   const [payer, setPayer] = useState(lastPayer)
   const [customName, setCustomName] = useState('')
   const sortedTypes = useMemo(() => sortExpenseTypes(expenseTypes), [expenseTypes])
+
+  const formSnapshot = { type, hours: String(hours), amount: String(amount), note, people, amounts, useDetailedAmounts, payer }
+  const initialSnapshotRef = useRef(formSnapshot)
+  const isDirty = !isSameData(formSnapshot, initialSnapshotRef.current) || Boolean(customName.trim())
+  useEffect(() => {
+    if (onDirtyChange) onDirtyChange(isDirty)
+  }, [isDirty, onDirtyChange])
+  useEffect(() => () => onDirtyChange && onDirtyChange(false), [onDirtyChange])
+
   const handleSubmit = (e) => {
     e.preventDefault()
     const numAmount = Number(amount)
@@ -830,7 +840,7 @@ function EntryForm({ onAdd, lastPeople, lastPayer, lastType, players = [], names
   )
 }
 
-function EditEntryForm({ entry, players = [], expenseTypes, combos = [], badmintonPlayers = [], onAddName, onSave, onCancel }) {
+function EditEntryForm({ entry, players = [], expenseTypes, combos = [], badmintonPlayers = [], onAddName, onSave, onCancel, onDirtyChange }) {
   const [type, setType] = useState(entry.type)
   const [hours, setHours] = useState(entry.hours ? String(entry.hours) : '')
   const [amount, setAmount] = useState(String(entry.amount))
@@ -853,6 +863,24 @@ function EditEntryForm({ entry, players = [], expenseTypes, combos = [], badmint
     setUseDetailedAmounts(Boolean(entry.useDetailedAmounts))
     setCustomName('')
   }, [entry])
+
+  const isDirty = !isSameData(
+    { type, hours, amount, note: note || '', payer, people, amounts, useDetailedAmounts },
+    {
+      type: entry.type,
+      hours: entry.hours ? String(entry.hours) : '',
+      amount: String(entry.amount),
+      note: entry.note || '',
+      payer: entry.payer,
+      people: entry.people,
+      amounts: Array.isArray(entry.amounts) ? entry.amounts : [],
+      useDetailedAmounts: Boolean(entry.useDetailedAmounts),
+    }
+  ) || Boolean(customName.trim())
+  useEffect(() => {
+    if (onDirtyChange) onDirtyChange(isDirty)
+  }, [isDirty, onDirtyChange])
+  useEffect(() => () => onDirtyChange && onDirtyChange(false), [onDirtyChange])
 
   const handleSubmit = (e) => {
     e.preventDefault()
@@ -1086,6 +1114,7 @@ function DateField({ id, value, onChange }) {
 
     const onKeyDown = (e) => {
       if (e.key === 'Escape') {
+        e.preventDefault() // keep the surrounding modal open
         setOpen(false)
       }
     }
@@ -1467,12 +1496,34 @@ function DateField({ id, value, onChange }) {
   )
 }
 
-export default function SessionForm({ session, defaultPayer, players = [], expenseTypes, combos = [], onAddPlayerName, onAddExpenseType, onSave, onCancel }) {
+export default function SessionForm({ session, defaultPayer, players = [], expenseTypes, combos = [], onAddPlayerName, onAddExpenseType, onSave, onCancel, onDirtyChange }) {
   const [date, setDate] = useState(session.date || new Date().toISOString().split('T')[0])
   const dateInputId = useId()
   const [entries, setEntries] = useState(session.entries || [])
   const [editingEntry, setEditingEntry] = useState(null)
   const [isEntryModalOpen, setIsEntryModalOpen] = useState(false)
+  const [isEntryFormDirty, setIsEntryFormDirty] = useState(false)
+  const [isEditEntryFormDirty, setIsEditEntryFormDirty] = useState(false)
+
+  // Unsaved-changes tracking for the session modal (reported up to App)
+  const initialSessionRef = useRef({ date: session.date || '', entries: session.entries || [] })
+  const isSessionDirty =
+    date !== (initialSessionRef.current.date || date) || !isSameData(entries, initialSessionRef.current.entries)
+  useEffect(() => {
+    if (onDirtyChange) onDirtyChange(isSessionDirty)
+  }, [isSessionDirty, onDirtyChange])
+
+  // Nested modals: Escape closes only the top one, with a warning if its form was changed
+  const requestCloseEntryModal = useModalClose({
+    isOpen: isEntryModalOpen,
+    isDirty: isEntryFormDirty,
+    onClose: () => setIsEntryModalOpen(false),
+  })
+  const requestCloseEditEntry = useModalClose({
+    isOpen: Boolean(editingEntry),
+    isDirty: isEditEntryFormDirty,
+    onClose: () => setEditingEntry(null),
+  })
   const [showQuickBuilder, setShowQuickBuilder] = useState(() => (session.entries || []).length === 0)
   const [sessionCustomName, setSessionCustomName] = useState('')
   const [isPeopleExpanded, setIsPeopleExpanded] = useState(false)
@@ -1953,7 +2004,7 @@ export default function SessionForm({ session, defaultPayer, players = [], expen
           >
             <div className="card-title" style={{ justifyContent: 'space-between', flexShrink: 0 }}>
               <span>💰 Thêm khoản chi</span>
-              <button className="btn btn-outline btn-surface-strong btn-sm" onClick={() => setIsEntryModalOpen(false)}>
+              <button className="btn btn-outline btn-surface-strong btn-sm" onClick={requestCloseEntryModal}>
                 Đóng
               </button>
             </div>
@@ -1962,6 +2013,7 @@ export default function SessionForm({ session, defaultPayer, players = [], expen
                 key={entries.length}
                 onAdd={handleAddEntry}
                 onAdded={() => setIsEntryModalOpen(false)}
+                onDirtyChange={setIsEntryFormDirty}
                 lastPeople={lastPeople}
                 lastPayer={lastPayer}
                 lastType={lastType}
@@ -2006,7 +2058,7 @@ export default function SessionForm({ session, defaultPayer, players = [], expen
           >
             <div className="card-title" style={{ justifyContent: 'space-between', flexShrink: 0 }}>
               <span>✏️ Chỉnh sửa khoản chi</span>
-              <button className="btn btn-outline btn-surface-strong btn-sm" onClick={() => setEditingEntry(null)}>
+              <button className="btn btn-outline btn-surface-strong btn-sm" onClick={requestCloseEditEntry}>
                 Đóng
               </button>
             </div>
@@ -2019,7 +2071,8 @@ export default function SessionForm({ session, defaultPayer, players = [], expen
                 badmintonPlayers={badmintonPlayers}
                 onAddName={onAddPlayerName}
                 onSave={handleUpdateEntry}
-                onCancel={() => setEditingEntry(null)}
+                onCancel={requestCloseEditEntry}
+                onDirtyChange={setIsEditEntryFormDirty}
               />
             </div>
           </div>

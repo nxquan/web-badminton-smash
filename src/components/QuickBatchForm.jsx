@@ -59,7 +59,8 @@ function PayerPicker({ value, players = [], onSelect, placeholder = 'Chọn ngư
       setOpen(true)
       setHighlightedIndex((index) => Math.max(index - 1, 0))
     }
-    if (e.key === 'Escape') {
+    if (e.key === 'Escape' && open) {
+      e.preventDefault() // close the dropdown only, keep the modal open
       setOpen(false)
     }
   }

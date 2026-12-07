@@ -1,4 +1,5 @@
-import { useState, useMemo, useRef } from 'react'
+import { Fragment, useState, useMemo, useRef, useEffect } from 'react'
+import { createPortal } from 'react-dom'
 import {
   Building2,
   Plus,
@@ -19,9 +20,12 @@ import {
   ChevronDown,
   Sparkles,
   ExternalLink,
-  Receipt
+  Receipt,
+  Eye,
 } from 'lucide-react'
 import html2canvas from 'html2canvas'
+import { useModalClose, isSameData } from '../hooks/useModalClose'
+import RoomExpenseCharts from '../components/RoomExpenseCharts'
 import { toast } from 'react-toastify'
 import {
   DEFAULT_ROOMMATES,
@@ -44,10 +48,53 @@ export default function RoomExpensesPage({
   onDeleteRoomExpense,
 }) {
   const [selectedMonthFilter, setSelectedMonthFilter] = useState('all')
+  const [selectedYearFilter, setSelectedYearFilter] = useState('all')
   const [editingSession, setEditingSession] = useState(null)
   const [isModalOpen, setIsModalOpen] = useState(false)
   const [viewingSession, setViewingSession] = useState(null)
   const billCaptureRef = useRef(null)
+
+  // Bill image preview: render the bill offscreen, capture it, then show the image
+  const [previewSession, setPreviewSession] = useState(null)
+  const [billPreview, setBillPreview] = useState(null) // { url, fileName }
+  const previewCaptureRef = useRef(null)
+
+  useEffect(() => {
+    if (!previewSession) return undefined
+    let cancelled = false
+    const frame = requestAnimationFrame(async () => {
+      try {
+        if (!previewCaptureRef.current) return
+        const canvas = await html2canvas(previewCaptureRef.current, { scale: 2, backgroundColor: '#0F172A', useCORS: true, logging: false })
+        const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'))
+        if (!blob) throw new Error('Failed to create blob')
+        if (cancelled) return
+        setBillPreview({ url: URL.createObjectURL(blob), fileName: `Hoa-don-tro-${previewSession.month || 'room-bill'}.png` })
+      } catch (err) {
+        console.error('Preview bill error:', err)
+        if (!cancelled) toast.error('Có lỗi xảy ra khi tạo ảnh xem trước.')
+      } finally {
+        if (!cancelled) setPreviewSession(null)
+      }
+    })
+    return () => {
+      cancelled = true
+      cancelAnimationFrame(frame)
+    }
+  }, [previewSession])
+
+  const billPreviewUrlRef = useRef('')
+  billPreviewUrlRef.current = billPreview?.url || ''
+  useEffect(() => () => {
+    if (billPreviewUrlRef.current) URL.revokeObjectURL(billPreviewUrlRef.current)
+  }, [])
+
+  const closeBillPreview = () => {
+    setBillPreview((prev) => {
+      if (prev?.url) URL.revokeObjectURL(prev.url)
+      return null
+    })
+  }
 
   // Sort sessions by month desc, then createdAt desc
   const sortedSessions = useMemo(() => {
@@ -70,37 +117,87 @@ export default function RoomExpensesPage({
     return Array.from(set).sort((a, b) => b.localeCompare(a))
   }, [sortedSessions])
 
-  // Filtered sessions
+  const availableYears = useMemo(() => Array.from(new Set(availableMonths.map((m) => m.slice(0, 4)))), [availableMonths])
+
+  // Sessions in the selected year (all years when no year is picked)
+  const yearScopedSessions = useMemo(() => {
+    if (selectedYearFilter === 'all') return sortedSessions
+    return sortedSessions.filter((s) => String(s.month || '').startsWith(`${selectedYearFilter}-`))
+  }, [sortedSessions, selectedYearFilter])
+
+  // Filtered sessions: year filter, then month filter
   const filteredSessions = useMemo(() => {
-    if (selectedMonthFilter === 'all') return sortedSessions
-    return sortedSessions.filter((s) => s.month === selectedMonthFilter)
-  }, [sortedSessions, selectedMonthFilter])
+    if (selectedMonthFilter === 'all') return yearScopedSessions
+    return yearScopedSessions.filter((s) => s.month === selectedMonthFilter)
+  }, [yearScopedSessions, selectedMonthFilter])
 
-  // Overview statistics (for current selected month or overall latest)
-  const stats = useMemo(() => {
-    const targetSession = filteredSessions[0] || sortedSessions[0]
-    if (!targetSession) {
-      return {
-        hasData: false,
-        totalExpensesAll: 0,
-        latestSession: null,
-        latestSummary: null,
-      }
+  const handleYearFilterChange = (year) => {
+    setSelectedYearFilter(year)
+    if (year !== 'all' && !selectedMonthFilter.startsWith(`${year}-`)) setSelectedMonthFilter('all')
+  }
+
+  const scopeLabel =
+    selectedMonthFilter !== 'all'
+      ? formatMonthDisplay(selectedMonthFilter)
+      : selectedYearFilter !== 'all'
+        ? `Năm ${selectedYearFilter}`
+        : 'Tất cả các tháng'
+
+  // Per-year totals for the divider rows; dividers only show when the list spans more than one year
+  const yearSummaries = useMemo(() => {
+    const map = new Map()
+    for (const s of filteredSessions) {
+      const year = String(s.month || '').slice(0, 4) || '—'
+      const entry = map.get(year) || { count: 0, total: 0 }
+      entry.count += 1
+      entry.total += calculateRoomExpenseSummary(s).totalExpense
+      map.set(year, entry)
     }
+    return map
+  }, [filteredSessions])
+  const showYearDividers = yearSummaries.size > 1
 
-    const latestSummary = calculateRoomExpenseSummary(targetSession)
-    const totalExpensesAll = sortedSessions.reduce((sum, s) => {
-      const summ = calculateRoomExpenseSummary(s)
-      return sum + summ.totalExpense
-    }, 0)
+  // Months grouped by year for the filter dropdown
+  const monthsByYear = useMemo(() => {
+    const groups = []
+    for (const m of availableMonths) {
+      if (selectedYearFilter !== 'all' && !m.startsWith(`${selectedYearFilter}-`)) continue
+      const year = m.slice(0, 4)
+      const last = groups[groups.length - 1]
+      if (last && last.year === year) last.months.push(m)
+      else groups.push({ year, months: [m] })
+    }
+    return groups
+  }, [availableMonths, selectedYearFilter])
+
+  // Overview statistics: aggregated over the sessions in the current filter
+  const stats = useMemo(() => {
+    if (filteredSessions.length === 0) return { hasData: false }
+    const rows = filteredSessions.map((session) => ({ session, summary: calculateRoomExpenseSummary(session) }))
+    const sum = (pick) => rows.reduce((total, row) => total + (Number(pick(row.summary)) || 0), 0)
+    const unsettled = rows.filter((row) => !row.session.isSettled)
+    // netQuan > 0: payer1 prepaid more than their share, so payer2 owes payer1
+    const pendingNetPayer1 = unsettled.reduce((total, row) => total + (Number(row.summary.netQuan) || 0), 0)
+    const pendingAmount = Math.abs(pendingNetPayer1)
 
     return {
       hasData: true,
-      totalExpensesAll,
-      latestSession: targetSession,
-      latestSummary,
+      scopeLabel,
+      sessionCount: rows.length,
+      totalExpense: sum((x) => x.totalExpense),
+      payer1Paid: sum((x) => x.totalQuanPaid),
+      payer1Share: sum((x) => x.quanShare),
+      payer2Paid: sum((x) => x.totalTriPaid),
+      payer2Share: sum((x) => x.triShare),
+      unsettledCount: unsettled.length,
+      pendingAmount,
+      pendingFrom: pendingNetPayer1 > 0 ? DEFAULT_ROOMMATES.payer2 : DEFAULT_ROOMMATES.payer1,
+      pendingTo: pendingNetPayer1 > 0 ? DEFAULT_ROOMMATES.payer1 : DEFAULT_ROOMMATES.payer2,
     }
-  }, [filteredSessions, sortedSessions])
+  }, [filteredSessions, scopeLabel])
+
+  // Snapshot of the session when the edit modal opened, to detect unsaved changes
+  const editingSnapshotRef = useRef(null)
 
   // Handlers
   const handleOpenCreateModal = () => {
@@ -128,6 +225,7 @@ export default function RoomExpensesPage({
       note: '',
       createdAt: new Date().toISOString(),
     }
+    editingSnapshotRef.current = newSession
     setEditingSession(newSession)
     setIsModalOpen(true)
   }
@@ -137,7 +235,9 @@ export default function RoomExpensesPage({
       toast.warning('Phiên chi phí đã thanh toán không thể chỉnh sửa.')
       return
     }
-    setEditingSession(JSON.parse(JSON.stringify(session)))
+    const copy = JSON.parse(JSON.stringify(session))
+    editingSnapshotRef.current = copy
+    setEditingSession(copy)
     setIsModalOpen(true)
   }
 
@@ -272,6 +372,30 @@ export default function RoomExpensesPage({
               <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                 <Calendar size={16} style={{ color: 'var(--text-secondary)' }} />
                 <select
+                  value={selectedYearFilter}
+                  onChange={(e) => handleYearFilterChange(e.target.value)}
+                  aria-label="Lọc theo năm"
+                  style={{
+                    padding: '8px 12px',
+                    borderRadius: 8,
+                    border: '1px solid var(--border)',
+                    background: 'var(--card-bg)',
+                    color: 'var(--text)',
+                    fontSize: '0.88rem',
+                    fontWeight: 600,
+                    outline: 'none',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <option value="all">Tất cả các năm</option>
+                  {availableYears.map((y) => (
+                    <option key={y} value={y}>
+                      Năm {y}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  aria-label="Lọc theo tháng"
                   value={selectedMonthFilter}
                   onChange={(e) => setSelectedMonthFilter(e.target.value)}
                   style={{
@@ -286,11 +410,17 @@ export default function RoomExpensesPage({
                     cursor: 'pointer',
                   }}
                 >
-                  <option value="all">📅 Tất cả các tháng ({sortedSessions.length})</option>
-                  {availableMonths.map((m) => (
-                    <option key={m} value={m}>
-                      {formatMonthDisplay(m)}
-                    </option>
+                  <option value="all">
+                    📅 {selectedYearFilter === 'all' ? 'Tất cả các tháng' : `Cả năm ${selectedYearFilter}`} ({yearScopedSessions.length})
+                  </option>
+                  {monthsByYear.map((group) => (
+                    <optgroup key={group.year} label={`Năm ${group.year}`}>
+                      {group.months.map((m) => (
+                        <option key={m} value={m}>
+                          {formatMonthDisplay(m)}
+                        </option>
+                      ))}
+                    </optgroup>
                   ))}
                 </select>
               </div>
@@ -313,8 +443,8 @@ export default function RoomExpensesPage({
           </div>
         </div>
 
-        {/* Highlight Stats Row */}
-        {stats.hasData && stats.latestSummary && (
+        {/* Highlight Stats Row: follows the month filter */}
+        {stats.hasData && (
           <div
             style={{
               display: 'grid',
@@ -325,98 +455,108 @@ export default function RoomExpensesPage({
               borderTop: '1px solid var(--border)',
             }}
           >
-            <div
-              style={{
-                background: 'var(--bg)',
-                borderRadius: 10,
-                padding: '12px 16px',
-                border: '1px solid var(--border)',
-              }}
-            >
+            <div style={{ background: 'var(--bg)', borderRadius: 10, padding: '12px 16px', border: '1px solid var(--border)' }}>
               <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                Tổng chi tiêu ({formatMonthDisplay(stats.latestSession.month)})
+                Tổng chi tiêu ({stats.scopeLabel})
               </div>
               <div style={{ fontSize: '1.4rem', fontWeight: 800, color: 'var(--primary)', marginTop: 4 }}>
-                {formatVND(stats.latestSummary.totalExpense)}
+                {formatVND(stats.totalExpense)}
+              </div>
+              <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginTop: 2 }}>
+                {stats.sessionCount} phiên
               </div>
             </div>
 
-            <div
-              style={{
-                background: 'var(--bg)',
-                borderRadius: 10,
-                padding: '12px 16px',
-                border: '1px solid var(--border)',
-              }}
-            >
+            <div style={{ background: 'var(--bg)', borderRadius: 10, padding: '12px 16px', border: '1px solid var(--border)' }}>
               <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                {stats.latestSummary.payer1} đã chi
+                {DEFAULT_ROOMMATES.payer1} đã chi
               </div>
               <div style={{ fontSize: '1.4rem', fontWeight: 800, color: '#3B82F6', marginTop: 4 }}>
-                {formatVND(stats.latestSummary.totalQuanPaid)}
+                {formatVND(stats.payer1Paid)}
               </div>
-              <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginTop: 2 }}>
-                Chịu: {formatVND(stats.latestSummary.quanShare)}
+              <div
+                style={{
+                  marginTop: 8,
+                  display: 'inline-flex',
+                  alignItems: 'baseline',
+                  gap: 6,
+                  padding: '4px 10px',
+                  borderRadius: 8,
+                  background: 'rgba(59, 130, 246, 0.12)',
+                  borderLeft: '3px solid #3B82F6',
+                }}
+              >
+                <span style={{ fontSize: '0.75rem', fontWeight: 700, color: 'var(--text-secondary)' }}>Phải chịu:</span>
+                <strong style={{ fontSize: '1rem', fontWeight: 800, color: 'var(--text)' }}>{formatVND(stats.payer1Share)}</strong>
+              </div>
+            </div>
+
+            <div style={{ background: 'var(--bg)', borderRadius: 10, padding: '12px 16px', border: '1px solid var(--border)' }}>
+              <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                {DEFAULT_ROOMMATES.payer2} đã chi
+              </div>
+              <div style={{ fontSize: '1.4rem', fontWeight: 800, color: '#D97706', marginTop: 4 }}>
+                {formatVND(stats.payer2Paid)}
+              </div>
+              <div
+                style={{
+                  marginTop: 8,
+                  display: 'inline-flex',
+                  alignItems: 'baseline',
+                  gap: 6,
+                  padding: '4px 10px',
+                  borderRadius: 8,
+                  background: 'rgba(217, 119, 6, 0.12)',
+                  borderLeft: '3px solid #D97706',
+                }}
+              >
+                <span style={{ fontSize: '0.75rem', fontWeight: 700, color: 'var(--text-secondary)' }}>Phải chịu:</span>
+                <strong style={{ fontSize: '1rem', fontWeight: 800, color: 'var(--text)' }}>{formatVND(stats.payer2Share)}</strong>
               </div>
             </div>
 
             <div
               style={{
-                background: 'var(--bg)',
+                background: stats.unsettledCount === 0 ? 'rgba(34, 197, 94, 0.08)' : 'rgba(249, 115, 22, 0.08)',
                 borderRadius: 10,
                 padding: '12px 16px',
-                border: '1px solid var(--border)',
+                border: stats.unsettledCount === 0 ? '1px solid rgba(34, 197, 94, 0.3)' : '1px solid rgba(249, 115, 22, 0.3)',
               }}
             >
               <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                {stats.latestSummary.payer2} đã chi
-              </div>
-              <div style={{ fontSize: '1.4rem', fontWeight: 800, color: '#F59E0B', marginTop: 4 }}>
-                {formatVND(stats.latestSummary.totalTriPaid)}
-              </div>
-              <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginTop: 2 }}>
-                Chịu: {formatVND(stats.latestSummary.triShare)}
-              </div>
-            </div>
-
-            <div
-              style={{
-                background: stats.latestSession.isSettled ? 'rgba(34, 197, 94, 0.08)' : 'rgba(249, 115, 22, 0.08)',
-                borderRadius: 10,
-                padding: '12px 16px',
-                border: stats.latestSession.isSettled ? '1px solid rgba(34, 197, 94, 0.3)' : '1px solid rgba(249, 115, 22, 0.3)',
-              }}
-            >
-              <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                Quyết toán {formatMonthDisplay(stats.latestSession.month)}
+                Quyết toán ({stats.scopeLabel})
               </div>
               <div
                 style={{
                   fontSize: '1rem',
                   fontWeight: 800,
-                  color: stats.latestSession.isSettled ? 'var(--success)' : 'var(--accent)',
+                  color: stats.unsettledCount === 0 ? 'var(--success)' : 'var(--accent)',
                   marginTop: 4,
                   lineHeight: 1.3,
                 }}
               >
-                {stats.latestSummary.settlement.direction === 'balanced'
-                  ? 'Hai bên đã cân bằng (0đ)'
-                  : `${stats.latestSummary.settlement.from} ➔ ${stats.latestSummary.settlement.to}: ${formatVND(stats.latestSummary.settlement.amount)}`}
+                {stats.unsettledCount === 0
+                  ? 'Đã thanh toán hết'
+                  : stats.pendingAmount < 1
+                    ? 'Hai bên đã cân bằng (0đ)'
+                    : `${stats.pendingFrom} ➔ ${stats.pendingTo}: ${formatVND(stats.pendingAmount)}`}
               </div>
               <div style={{ fontSize: '0.75rem', marginTop: 4, display: 'flex', alignItems: 'center', gap: 4 }}>
-                {stats.latestSession.isSettled ? (
+                {stats.unsettledCount === 0 ? (
                   <span style={{ color: 'var(--success)', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                    <CheckCircle2 size={13} /> Đã thanh toán
+                    <CheckCircle2 size={13} /> {stats.sessionCount}/{stats.sessionCount} phiên đã thanh toán
                   </span>
                 ) : (
                   <span style={{ color: 'var(--accent)', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                    <Clock size={13} /> Chờ chuyển khoản
+                    <Clock size={13} /> {stats.unsettledCount} phiên chờ chuyển khoản
                   </span>
                 )}
               </div>
             </div>
           </div>
         )}
+
+        <RoomExpenseCharts allSessions={yearScopedSessions} filteredSessions={filteredSessions} selectedMonth={selectedMonthFilter} scopeLabel={scopeLabel} />
       </div>
 
       {/* Sessions List */}
@@ -441,335 +581,189 @@ export default function RoomExpensesPage({
           </button>
         </div>
       ) : (
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr', gap: 16 }}>
-          {filteredSessions.map((session) => {
-            const summary = calculateRoomExpenseSummary(session)
-            const monthDisplay = formatMonthDisplay(session.month)
-            const isSettled = Boolean(session.isSettled)
+        <div className="card" style={{ padding: 12 }}>
+          <div className="table-wrap">
+            <table className="result-table history-table" style={{ minWidth: 1160 }}>
+              <thead>
+                <tr>
+                  <th style={{ whiteSpace: 'nowrap' }}>Tháng</th>
+                  <th>Tên phiên</th>
+                  <th style={{ textAlign: 'center', whiteSpace: 'nowrap' }}>Số khoản</th>
+                  <th style={{ textAlign: 'right', whiteSpace: 'nowrap', color: '#3B82F6' }}>{DEFAULT_ROOMMATES.payer1} đã ứng</th>
+                  <th style={{ textAlign: 'right', whiteSpace: 'nowrap', color: '#F59E0B' }}>{DEFAULT_ROOMMATES.payer2} đã ứng</th>
+                  <th style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>Tổng chi</th>
+                  <th style={{ whiteSpace: 'nowrap' }}>Cần chuyển</th>
+                  <th style={{ minWidth: 180 }}>Ghi chú</th>
+                  <th style={{ textAlign: 'center', whiteSpace: 'nowrap' }}>Trạng thái</th>
+                  <th style={{ whiteSpace: 'nowrap' }}>Thao tác</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredSessions.map((session, index) => {
+                  const year = String(session.month || '').slice(0, 4) || '—'
+                  const prevYear = index > 0 ? String(filteredSessions[index - 1].month || '').slice(0, 4) || '—' : null
+                  const yearInfo = showYearDividers && year !== prevYear ? yearSummaries.get(year) : null
+                  const summary = calculateRoomExpenseSummary(session)
+                  const monthDisplay = formatMonthDisplay(session.month)
+                  const isSettled = Boolean(session.isSettled)
+                  const isBalanced = summary.settlement.direction === 'balanced'
+                  const itemCount = (session.quanExpenses || []).length + (session.triExpenses || []).length
+                  const iconBtnStyle = { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', padding: '5px 8px' }
 
-            return (
-              <div
-                key={session.id}
-                className="card"
-                style={{
-                  position: 'relative',
-                  borderLeft: isSettled ? '4px solid var(--success)' : '4px solid var(--accent)',
-                  transition: 'transform 0.15s ease, box-shadow 0.15s ease',
-                }}
-              >
-                {/* Header row */}
-                <div
-                  style={{
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'flex-start',
-                    flexWrap: 'wrap',
-                    gap: 12,
-                    marginBottom: 16,
-                  }}
-                >
-                  <div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                      <span
-                        style={{
-                          background: 'var(--color-court-green-soft)',
-                          color: 'var(--primary)',
-                          fontWeight: 800,
-                          fontSize: '0.85rem',
-                          padding: '4px 10px',
-                          borderRadius: 20,
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: 5,
-                        }}
-                      >
-                        <Calendar size={13} /> {monthDisplay}
-                      </span>
-
-                      <h3 style={{ margin: 0, fontSize: '1.15rem', fontWeight: 800, color: 'var(--text)' }}>
-                        {session.title || `Chi phí trọ ${monthDisplay}`}
-                      </h3>
-
-                      {session.date && (
-                        <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)' }}>
-                          • Ngày ghi: {session.date}
+                  return (
+                    <Fragment key={session.id}>
+                    {yearInfo && (
+                      <tr className="room-year-divider">
+                        <td colSpan={10}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+                            <span style={{ fontFamily: 'var(--font-family-display)', fontWeight: 800, fontSize: '1rem', color: 'var(--text)' }}>
+                              Năm {year}
+                            </span>
+                            <span style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', fontWeight: 600 }}>
+                              {yearInfo.count} tháng · Tổng chi {formatVND(yearInfo.total)}
+                            </span>
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                    <tr
+                      className="history-row"
+                      onClick={() => setViewingSession(session)}
+                      title="Click để xem chi tiết"
+                    >
+                      <td style={{ whiteSpace: 'nowrap', borderLeft: isSettled ? '4px solid var(--success)' : '4px solid var(--accent)' }}>
+                        <span
+                          style={{
+                            background: 'var(--color-court-green-soft)',
+                            color: 'var(--primary)',
+                            fontWeight: 800,
+                            fontSize: '0.78rem',
+                            padding: '2px 8px',
+                            borderRadius: 20,
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 4,
+                          }}
+                        >
+                          <Calendar size={12} /> {monthDisplay}
                         </span>
-                      )}
-                    </div>
-                  </div>
-
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    {/* Status pill button */}
-                    <button
-                      type="button"
-                      onClick={() => handleToggleSettled(session)}
-                      title="Click để đổi trạng thái thanh toán"
-                      style={{
-                        background: isSettled ? 'rgba(34, 197, 94, 0.12)' : 'rgba(249, 115, 22, 0.12)',
-                        color: isSettled ? 'var(--success)' : 'var(--accent)',
-                        border: isSettled ? '1px solid rgba(34, 197, 94, 0.3)' : '1px solid rgba(249, 115, 22, 0.3)',
-                        padding: '4px 12px',
-                        borderRadius: 20,
-                        fontSize: '0.82rem',
-                        fontWeight: 700,
-                        cursor: 'pointer',
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: 6,
-                        transition: 'all 0.15s ease',
-                      }}
-                    >
-                      {isSettled ? (
-                        <>
-                          <CheckCircle2 size={14} /> Đã thanh toán
-                        </>
-                      ) : (
-                        <>
-                          <Clock size={14} /> Chờ chuyển khoản
-                        </>
-                      )}
-                    </button>
-                  </div>
-                </div>
-
-                {/* 2-Person Breakdown Grid */}
-                <div
-                  style={{
-                    display: 'grid',
-                    gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))',
-                    gap: 14,
-                    marginBottom: 16,
-                  }}
-                >
-                  {/* Section 1: Quân AP */}
-                  <div
-                    style={{
-                      background: 'var(--bg)',
-                      borderRadius: 10,
-                      padding: '12px 14px',
-                      border: '1px solid var(--border)',
-                    }}
-                  >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700, fontSize: '0.95rem', color: 'var(--text)' }}>
-                        <div
-                          style={{
-                            width: 26,
-                            height: 26,
-                            borderRadius: '50%',
-                            background: '#3B82F6',
-                            color: '#fff',
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            fontSize: '0.75rem',
-                            fontWeight: 800,
-                          }}
-                        >
-                          Q
-                        </div>
-                        {summary.payer1}
-                      </div>
-                      <div style={{ textAlign: 'right' }}>
-                        <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Đã ứng trước:</div>
-                        <strong style={{ fontSize: '1rem', color: '#3B82F6' }}>{formatVND(summary.totalQuanPaid)}</strong>
-                      </div>
-                    </div>
-
-                    <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', marginBottom: 8, display: 'flex', justifyContent: 'space-between' }}>
-                      <span>Phần chi phí Quân phải chịu:</span>
-                      <strong style={{ color: 'var(--text)' }}>{formatVND(summary.quanShare)}</strong>
-                    </div>
-
-                    {/* Expense items preview */}
-                    <div style={{ maxHeight: 90, overflowY: 'auto', borderTop: '1px dashed var(--border)', paddingTop: 6 }}>
-                      {(session.quanExpenses || []).length === 0 ? (
-                        <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', fontStyle: 'italic' }}>Không có khoản chi</div>
-                      ) : (
-                        (session.quanExpenses || []).map((item, idx) => (
-                          <div key={idx} style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.78rem', padding: '2px 0' }}>
-                            <span style={{ color: 'var(--text-secondary)', textOverflow: 'ellipsis', overflow: 'hidden', whiteSpace: 'nowrap' }}>
-                              • {item.name} {item.split === 'tri_only' ? '(Hộ Trí)' : item.split === 'quan_only' ? '(Riêng)' : ''}
-                            </span>
-                            <span style={{ fontWeight: 600, color: 'var(--text)' }}>{formatVND(item.amount)}</span>
-                          </div>
-                        ))
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Section 2: Trí Trần */}
-                  <div
-                    style={{
-                      background: 'var(--bg)',
-                      borderRadius: 10,
-                      padding: '12px 14px',
-                      border: '1px solid var(--border)',
-                    }}
-                  >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700, fontSize: '0.95rem', color: 'var(--text)' }}>
-                        <div
-                          style={{
-                            width: 26,
-                            height: 26,
-                            borderRadius: '50%',
-                            background: '#F59E0B',
-                            color: '#fff',
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            fontSize: '0.75rem',
-                            fontWeight: 800,
-                          }}
-                        >
-                          T
-                        </div>
-                        {summary.payer2}
-                      </div>
-                      <div style={{ textAlign: 'right' }}>
-                        <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>Đã ứng trước:</div>
-                        <strong style={{ fontSize: '1rem', color: '#F59E0B' }}>{formatVND(summary.totalTriPaid)}</strong>
-                      </div>
-                    </div>
-
-                    <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', marginBottom: 8, display: 'flex', justifyContent: 'space-between' }}>
-                      <span>Phần chi phí Trí phải chịu:</span>
-                      <strong style={{ color: 'var(--text)' }}>{formatVND(summary.triShare)}</strong>
-                    </div>
-
-                    {/* Expense items preview */}
-                    <div style={{ maxHeight: 90, overflowY: 'auto', borderTop: '1px dashed var(--border)', paddingTop: 6 }}>
-                      {(session.triExpenses || []).length === 0 ? (
-                        <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)', fontStyle: 'italic' }}>Không có khoản chi</div>
-                      ) : (
-                        (session.triExpenses || []).map((item, idx) => (
-                          <div key={idx} style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.78rem', padding: '2px 0' }}>
-                            <span style={{ color: 'var(--text-secondary)', textOverflow: 'ellipsis', overflow: 'hidden', whiteSpace: 'nowrap' }}>
-                              • {item.name} {item.split === 'quan_only' ? '(Hộ Quân)' : item.split === 'tri_only' ? '(Riêng)' : ''}
-                            </span>
-                            <span style={{ fontWeight: 600, color: 'var(--text)' }}>{formatVND(item.amount)}</span>
-                          </div>
-                        ))
-                      )}
-                    </div>
-                  </div>
-                </div>
-
-                {/* Settlement Direction Box (The main answer) */}
-                <div
-                  style={{
-                    background: summary.settlement.direction === 'balanced'
-                      ? 'rgba(34, 197, 94, 0.08)'
-                      : 'linear-gradient(90deg, rgba(249, 115, 22, 0.1) 0%, rgba(234, 88, 12, 0.05) 100%)',
-                    borderRadius: 10,
-                    padding: '12px 16px',
-                    border: summary.settlement.direction === 'balanced'
-                      ? '1px solid rgba(34, 197, 94, 0.3)'
-                      : '1px solid rgba(249, 115, 22, 0.35)',
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    flexWrap: 'wrap',
-                    gap: 10,
-                    marginBottom: 16,
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                    <div
-                      style={{
-                        width: 32,
-                        height: 32,
-                        borderRadius: '50%',
-                        background: summary.settlement.direction === 'balanced' ? 'var(--success)' : 'var(--accent)',
-                        color: '#fff',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        fontSize: '0.9rem',
-                        fontWeight: 800,
-                        flexShrink: 0,
-                      }}
-                    >
-                      {summary.settlement.direction === 'balanced' ? '✓' : '⇄'}
-                    </div>
-                    <div>
-                      <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', fontWeight: 600, textTransform: 'uppercase' }}>
-                        Kết luận thanh toán {monthDisplay}
-                      </div>
-                      <div style={{ fontSize: '1.05rem', fontWeight: 800, color: 'var(--text)', marginTop: 2 }}>
-                        {summary.settlement.direction === 'balanced' ? (
-                          <span style={{ color: 'var(--success)' }}>🎉 Hai bên đã cân bằng chi phí (0đ)</span>
+                      </td>
+                      <td>
+                        <div style={{ fontWeight: 700 }}>{session.title || `Chi phí trọ ${monthDisplay}`}</div>
+                        {session.date && (
+                          <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: 2 }}>Ngày ghi: {session.date}</div>
+                        )}
+                      </td>
+                      <td style={{ textAlign: 'center', color: 'var(--text-secondary)' }}>{itemCount}</td>
+                      <td style={{ textAlign: 'right', whiteSpace: 'nowrap', fontWeight: 700, color: '#3B82F6' }}>{formatVND(summary.totalQuanPaid)}</td>
+                      <td style={{ textAlign: 'right', whiteSpace: 'nowrap', fontWeight: 700, color: '#F59E0B' }}>{formatVND(summary.totalTriPaid)}</td>
+                      <td style={{ textAlign: 'right', whiteSpace: 'nowrap', fontWeight: 800 }}>{formatVND(summary.totalExpense)}</td>
+                      <td style={{ fontWeight: 700, whiteSpace: 'nowrap' }}>
+                        {isBalanced ? (
+                          <span style={{ color: 'var(--success)' }}>✓ Cân bằng</span>
                         ) : (
                           <span>
-                            👉 <strong style={{ color: 'var(--accent)' }}>{summary.settlement.from}</strong> cần chuyển cho{' '}
-                            <strong style={{ color: 'var(--primary)' }}>{summary.settlement.to}</strong>:{' '}
-                            <span style={{ color: 'var(--accent)', fontSize: '1.15rem' }}>{formatVND(summary.settlement.amount)}</span>
+                            <span style={{ color: 'var(--accent)' }}>{summary.settlement.from}</span>
+                            <span style={{ color: 'var(--text-secondary)' }}> → </span>
+                            <span style={{ color: 'var(--primary)' }}>{summary.settlement.to}</span>
+                            <span style={{ color: 'var(--text-secondary)' }}>: </span>
+                            <span style={{ color: 'var(--accent)', fontWeight: 800 }}>{formatVND(summary.settlement.amount)}</span>
                           </span>
                         )}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', textAlign: 'right' }}>
-                    Tổng chi phí: <strong style={{ color: 'var(--text)', fontSize: '1rem' }}>{formatVND(summary.totalExpense)}</strong>
-                  </div>
-                </div>
-
-                {/* Bottom Action Buttons */}
-                <div
-                  style={{
-                    display: 'flex',
-                    justifyContent: 'flex-end',
-                    alignItems: 'center',
-                    gap: 8,
-                    flexWrap: 'wrap',
-                    borderTop: '1px solid var(--border)',
-                    paddingTop: 12,
-                  }}
-                >
-                  <button
-                    className="btn btn-outline btn-sm"
-                    onClick={() => handleCopyBill(session)}
-                    title="Sao chép tin nhắn bill để gửi Zalo / Messenger"
-                    style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
-                  >
-                    <Copy size={14} /> Sao chép bill
-                  </button>
-
-                  <button
-                    className="btn btn-outline btn-sm"
-                    onClick={() => setViewingSession(session)}
-                    style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
-                  >
-                    <FileText size={14} /> Xem chi tiết
-                  </button>
-
-                  {!isSettled && (
-                    <button
-                      className="btn btn-outline btn-sm"
-                      onClick={() => handleOpenEditModal(session)}
-                      style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
-                    >
-                      <Pencil size={14} /> Sửa
-                    </button>
-                  )}
-
-                  {!isSettled && (
-                    <button
-                      className="btn btn-danger-soft btn-sm"
-                      onClick={() => handleDeleteSession(session, monthDisplay)}
-                      style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
-                    >
-                      <Trash2 size={14} /> Xoá
-                    </button>
-                  )}
-                </div>
-              </div>
-            )
-          })}
+                      </td>
+                      <td style={{ minWidth: 180, maxWidth: 280, whiteSpace: 'normal' }} onClick={(e) => e.stopPropagation()}>
+                        <RoomNoteCell
+                          note={session.note}
+                          onSave={(note) => {
+                            onSaveRoomExpense({ ...session, note, updatedAt: new Date().toISOString() })
+                          }}
+                        />
+                      </td>
+                      <td style={{ textAlign: 'center' }} onClick={(e) => e.stopPropagation()}>
+                        <button
+                          type="button"
+                          onClick={() => handleToggleSettled(session)}
+                          title="Click để đổi trạng thái thanh toán"
+                          style={{
+                            background: isSettled ? 'rgba(34, 197, 94, 0.12)' : 'rgba(249, 115, 22, 0.12)',
+                            color: isSettled ? 'var(--success)' : 'var(--accent)',
+                            border: isSettled ? '1px solid rgba(34, 197, 94, 0.3)' : '1px solid rgba(249, 115, 22, 0.3)',
+                            padding: '3px 10px',
+                            borderRadius: 20,
+                            fontSize: '0.76rem',
+                            fontWeight: 700,
+                            cursor: 'pointer',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 5,
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {isSettled ? <CheckCircle2 size={13} /> : <Clock size={13} />}
+                          {isSettled ? 'Đã thanh toán' : 'Chờ CK'}
+                        </button>
+                      </td>
+                      <td onClick={(e) => e.stopPropagation()}>
+                        <div style={{ display: 'inline-flex', gap: 6 }}>
+                          <button className="btn btn-outline btn-sm" onClick={() => handleCopyBill(session)} title="Sao chép bill" aria-label="Sao chép bill" style={iconBtnStyle}>
+                            <Copy size={14} />
+                          </button>
+                          <button className="btn btn-outline btn-sm" onClick={() => setViewingSession(session)} title="Xem chi tiết" aria-label="Xem chi tiết" style={iconBtnStyle}>
+                            <FileText size={14} />
+                          </button>
+                          <button
+                            className="btn btn-outline btn-sm"
+                            onClick={() => setPreviewSession(session)}
+                            disabled={Boolean(previewSession)}
+                            title="Xem trước ảnh hoá đơn"
+                            aria-label="Xem trước ảnh hoá đơn"
+                            style={iconBtnStyle}
+                          >
+                            <Eye size={14} />
+                          </button>
+                          {!isSettled && (
+                            <button
+                              className="btn btn-outline btn-sm"
+                              onClick={() => handleToggleSettled(session)}
+                              title="Đánh dấu đã thanh toán"
+                              aria-label="Đánh dấu đã thanh toán"
+                              style={{ ...iconBtnStyle, color: 'var(--success)', borderColor: 'rgba(34, 197, 94, 0.4)' }}
+                            >
+                              <CheckCircle2 size={14} />
+                            </button>
+                          )}
+                          {!isSettled && (
+                            <button className="btn btn-outline btn-sm" onClick={() => handleOpenEditModal(session)} title="Sửa" aria-label="Sửa" style={iconBtnStyle}>
+                              <Pencil size={14} />
+                            </button>
+                          )}
+                          {!isSettled && (
+                            <button className="btn btn-danger-soft btn-sm" onClick={() => handleDeleteSession(session, monthDisplay)} title="Xoá" aria-label="Xoá" style={iconBtnStyle}>
+                              <Trash2 size={14} />
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                    </Fragment>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
+
+      {/* Offscreen bill used to generate the preview image */}
+      {previewSession && createPortal(
+        <div aria-hidden="true" style={{ position: 'fixed', left: -10000, top: 0, width: 1200, pointerEvents: 'none' }}>
+          <RoomBillContent session={previewSession} captureRef={previewCaptureRef} />
+        </div>,
+        document.body
+      )}
+
+      {/* MODAL: XEM TRƯỚC ẢNH HOÁ ĐƠN */}
+      {billPreview && <RoomBillPreviewModal preview={billPreview} onClose={closeBillPreview} />}
 
       {/* MODAL: TẠO / CHỈNH SỬA PHIÊN CHI PHÍ */}
       {isModalOpen && editingSession && (
@@ -778,6 +772,7 @@ export default function RoomExpensesPage({
           onClose={handleCloseModal}
           onSave={handleSaveModal}
           setSession={setEditingSession}
+          isDirty={!isSameData(editingSession, editingSnapshotRef.current)}
         />
       )}
 
@@ -801,6 +796,75 @@ export default function RoomExpensesPage({
         />
       )}
     </div>
+  )
+}
+
+/** Ô ghi chú sửa trực tiếp trên bảng: click để sửa, Enter / rời ô để lưu, Esc để huỷ */
+function RoomNoteCell({ note = '', onSave }) {
+  const [isEditing, setIsEditing] = useState(false)
+  const [draft, setDraft] = useState(note || '')
+
+  const startEdit = () => {
+    setDraft(note || '')
+    setIsEditing(true)
+  }
+  const commit = () => {
+    setIsEditing(false)
+    const next = draft.trim()
+    if (next !== String(note || '').trim()) onSave(next)
+  }
+
+  if (isEditing) {
+    return (
+      <textarea
+        autoFocus
+        rows={Math.min(5, Math.max(2, Math.ceil((draft.length || 1) / 28)))}
+        value={draft}
+        placeholder="Nhập ghi chú... (Shift+Enter để xuống dòng)"
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && !e.shiftKey) {
+            e.preventDefault()
+            commit()
+          } else if (e.key === 'Escape') {
+            e.preventDefault()
+            setIsEditing(false)
+          }
+        }}
+        style={{ width: '100%', padding: '5px 8px', fontSize: '0.82rem', borderRadius: 6, resize: 'vertical', fontFamily: 'inherit', lineHeight: 1.4 }}
+      />
+    )
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={startEdit}
+      title={note ? 'Click để sửa ghi chú' : 'Click để thêm ghi chú'}
+      style={{
+        width: '100%',
+        textAlign: 'left',
+        background: 'transparent',
+        border: '1px dashed transparent',
+        borderRadius: 6,
+        padding: '4px 6px',
+        cursor: 'text',
+        fontSize: '0.82rem',
+        fontWeight: 500,
+        color: note ? 'var(--text)' : 'var(--text-muted)',
+        fontStyle: note ? 'normal' : 'italic',
+        whiteSpace: 'pre-wrap',
+        wordBreak: 'break-word',
+        overflowWrap: 'anywhere',
+        lineHeight: 1.4,
+        display: 'block',
+      }}
+      onMouseEnter={(e) => { e.currentTarget.style.borderColor = 'var(--border)' }}
+      onMouseLeave={(e) => { e.currentTarget.style.borderColor = 'transparent' }}
+    >
+      {note || '+ Thêm ghi chú'}
+    </button>
   )
 }
 
@@ -1114,8 +1178,9 @@ function FormattedMoneyInput({ value, onChange, placeholder = 'Số tiền (đ)'
         }
 
         /** Component Modal Tạo & Sửa Phiên Chi Phí Trọ */
-        function RoomExpenseEditModal({ session, onClose, onSave, setSession }) {
+        function RoomExpenseEditModal({ session, onClose, onSave, setSession, isDirty = false }) {
           const summary = useMemo(() => calculateRoomExpenseSummary(session), [session])
+          const requestClose = useModalClose({ onClose, isDirty })
 
           // Helper to add item to Quân's list
           const handleAddQuanItem = (name = '', amount = '', split = 'both') => {
@@ -1179,7 +1244,7 @@ function FormattedMoneyInput({ value, onChange, placeholder = 'Số tiền (đ)'
                       {session.createdAt && session.updatedAt ? 'Chỉnh sửa phiên chi phí trọ' : 'Tạo phiên chi phí trọ mới'}
                     </h2>
                   </div>
-                  <button className="modal-close" onClick={onClose} type="button">
+                  <button className="modal-close" onClick={requestClose} type="button">
                     ✕
                   </button>
                 </div>
@@ -1420,7 +1485,7 @@ function FormattedMoneyInput({ value, onChange, placeholder = 'Số tiền (đ)'
                       borderTop: '1px solid var(--border)',
                     }}
                   >
-                    <button type="button" className="btn btn-outline" onClick={onClose}>
+                    <button type="button" className="btn btn-outline" onClick={requestClose}>
                       Hủy
                     </button>
                     <button type="submit" className="btn btn-primary" style={{ padding: '8px 24px', fontWeight: 700 }}>
@@ -1434,15 +1499,44 @@ function FormattedMoneyInput({ value, onChange, placeholder = 'Số tiền (đ)'
         }
 
         /** Component Modal Xem Chi Tiết Hoá Đơn & Xuất File / Sao Chép */
-        function RoomExpenseDetailModal({
-          session,
-          onClose,
-          onEdit,
-          onCopy,
-          onToggleSettled,
-          billCaptureRef,
-          onDownloadImage,
-        }) {
+        /** Modal xem trước ảnh hoá đơn trọ */
+        function RoomBillPreviewModal({ preview, onClose }) {
+          useModalClose({ onClose })
+          const handleDownload = () => {
+            const link = document.createElement('a')
+            link.href = preview.url
+            link.download = preview.fileName
+            link.click()
+          }
+
+          return createPortal(
+            <div className="modal-backdrop" style={{ pointerEvents: 'auto', zIndex: 1200 }} onClick={onClose}>
+              <div
+                className="modal-content"
+                style={{ width: 'calc(100vw - 32px)', maxWidth: '1280px', maxHeight: '94vh' }}
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="modal-header">
+                  <h2>Xem trước hoá đơn</h2>
+                  <button type="button" className="modal-close" onClick={onClose} aria-label="Đóng">✕</button>
+                </div>
+                <div className="modal-body" style={{ alignItems: 'center' }}>
+                  <img src={preview.url} alt="Ảnh hoá đơn phòng trọ" style={{ width: '100%', height: 'auto', borderRadius: 12, display: 'block' }} />
+                </div>
+                <div className="modal-footer">
+                  <button type="button" className="btn btn-outline" onClick={onClose}>Đóng</button>
+                  <button type="button" className="btn btn-primary" onClick={handleDownload} style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    <Download size={16} /> Tải xuống
+                  </button>
+                </div>
+              </div>
+            </div>,
+            document.body
+          )
+        }
+
+        /** Nội dung hoá đơn trọ (dùng cho modal chi tiết, xuất ảnh và preview) */
+        function RoomBillContent({ session, captureRef }) {
           const summary = calculateRoomExpenseSummary(session)
           const monthDisplay = formatMonthDisplay(session.month)
           const allExpenses = [
@@ -1492,12 +1586,279 @@ function FormattedMoneyInput({ value, onChange, placeholder = 'Số tiền (đ)'
           )
 
           return (
+          <div
+            ref={captureRef}
+            style={{
+              background: '#0F172A',
+              color: '#F8FAFC',
+              borderRadius: 16,
+              padding: '28px clamp(18px, 3vw, 40px)',
+              boxShadow: '0 10px 30px rgba(0,0,0,0.3)',
+              border: '1px solid #334155',
+            }}
+          >
+            {/* Bill Header */}
+            <div style={{ textAlign: 'center', borderBottom: '1px dashed #475569', paddingBottom: 16, marginBottom: 16 }}>
+              <div style={{ fontSize: '0.8rem', color: '#94A3B8', textTransform: 'uppercase', letterSpacing: '0.1em', fontWeight: 700 }}>
+                BẢNG QUYẾT TOÁN CHI PHÍ TRỌ
+              </div>
+              <h2 style={{ fontSize: '1.4rem', fontWeight: 800, color: '#38BDF8', margin: '4px 0 6px 0' }}>
+                {session.title || `Chi phí trọ ${monthDisplay}`}
+              </h2>
+              <div style={{ fontSize: '0.85rem', color: '#CBD5E1', display: 'flex', justifyContent: 'center', gap: 12 }}>
+                <span>📅 {monthDisplay}</span>
+                {session.date && <span>• Ngày: {session.date}</span>}
+              </div>
+              <div style={{ marginTop: 8 }}>
+                <span
+                  style={{
+                    display: 'inline-block',
+                    padding: '3px 10px',
+                    borderRadius: 12,
+                    fontSize: '0.78rem',
+                    fontWeight: 700,
+                    background: session.isSettled ? 'rgba(34, 197, 94, 0.2)' : 'rgba(249, 115, 22, 0.2)',
+                    color: session.isSettled ? '#4ADE80' : '#FB923C',
+                    border: session.isSettled ? '1px solid #4ADE80' : '1px solid #FB923C',
+                  }}
+                >
+                  {session.isSettled ? '✅ ĐÃ HOÀN TẤT THANH TOÁN' : '⏳ CHỜ CHUYỂN KHOẢN'}
+                </span>
+              </div>
+            </div>
+
+            {/* Overview metrics */}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 10, marginBottom: 22 }}>
+              {[
+                { label: 'Tổng chi phí', value: formatVND(summary.totalExpense), detail: `${allExpenses.length} khoản chi`, color: '#4ADE80' },
+                { label: 'Chi phí thiết yếu', value: formatVND(essentialTotal), detail: `${summary.totalExpense ? Math.round((essentialTotal / summary.totalExpense) * 100) : 0}% tổng bill`, color: '#38BDF8' },
+                { label: 'Bình quân / khoản', value: formatVND(averageExpense), detail: 'Tổng bill ÷ số khoản', color: '#C4B5FD' },
+                { label: 'Khoản cao nhất', value: largestExpense ? formatVND(largestExpense.amount) : '—', detail: largestExpense?.name || 'Chưa có dữ liệu', color: '#FBBF24' },
+                { label: `Phần ${summary.payer1}`, value: formatVND(summary.quanShare), detail: `Đã thanh toán ${formatVND(summary.totalQuanPaid)}`, color: '#60A5FA' },
+                { label: `Phần ${summary.payer2}`, value: formatVND(summary.triShare), detail: `Đã thanh toán ${formatVND(summary.totalTriPaid)}`, color: '#FBBF24' },
+              ].map((metric) => (
+                <div key={metric.label} style={{ padding: '14px 15px', borderRadius: 12, background: '#1E293B', border: '1px solid #334155', minWidth: 0 }}>
+                  <div style={{ color: '#94A3B8', fontSize: '0.77rem', fontWeight: 700, marginBottom: 7 }}>{metric.label}</div>
+                  <div style={{ color: metric.color, fontSize: '1.1rem', fontWeight: 800, overflowWrap: 'anywhere' }}>{metric.value}</div>
+                  <div style={{ color: '#64748B', fontSize: '0.74rem', marginTop: 5 }}>{metric.detail}</div>
+                </div>
+              ))}
+            </div>
+
+            {/* Two columns on wide screens: expenses (left) | totals & settlement (right) */}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 520px), 1fr))', gap: 20, alignItems: 'start' }}>
+            <div style={{ minWidth: 0 }}>
+            {/* Highlight rent and recurring utilities separately */}
+            <section style={{ marginBottom: 22, padding: 16, borderRadius: 14, background: 'linear-gradient(135deg, rgba(14, 116, 144, 0.2), rgba(30, 41, 59, 0.75))', border: '1px solid rgba(56, 189, 248, 0.45)' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
+                <div>
+                  <div style={{ color: '#7DD3FC', fontSize: '1rem', fontWeight: 800 }}>🏠 Tiền phòng & dịch vụ thiết yếu</div>
+                  <div style={{ color: '#94A3B8', fontSize: '0.78rem', marginTop: 3 }}>Tiền phòng, điện, nước sinh hoạt, Wifi / Internet</div>
+                </div>
+                <strong style={{ color: '#7DD3FC', fontSize: '1.15rem' }}>{formatVND(essentialTotal)}</strong>
+              </div>
+              {essentialExpenses.length ? renderExpenseTable(essentialExpenses, true) : (
+                <div style={{ color: '#64748B', fontSize: '0.84rem', fontStyle: 'italic' }}>Chưa có khoản tiền phòng hoặc dịch vụ thiết yếu.</div>
+              )}
+            </section>
+
+            {/* Other expenses grouped by payer */}
+            {[
+              { payer: summary.payer1, color: '#60A5FA', expenses: regularExpenses.filter((item) => item.payer === summary.payer1) },
+              { payer: summary.payer2, color: '#FBBF24', expenses: regularExpenses.filter((item) => item.payer === summary.payer2) },
+            ].map((group) => (
+              <section key={group.payer} style={{ marginBottom: 20 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #334155', paddingBottom: 8, marginBottom: 10 }}>
+                  <span style={{ fontWeight: 800, color: group.color, fontSize: '0.95rem' }}>👤 {group.payer.toUpperCase()} — CÁC KHOẢN KHÁC</span>
+                  <span style={{ fontWeight: 800, color: group.color }}>{formatVND(group.expenses.reduce((total, item) => total + parseMoneyInput(item.amount), 0))}</span>
+                </div>
+                {group.expenses.length ? renderExpenseTable(group.expenses) : (
+                  <div style={{ color: '#64748B', fontSize: '0.82rem', fontStyle: 'italic' }}>Không có khoản chi khác.</div>
+                )}
+              </section>
+            ))}
+
+            </div>
+            <div style={{ minWidth: 0 }}>
+            {/* Total & Summary Breakdown Table */}
+            <div style={{ background: '#1E293B', borderRadius: 12, padding: '16px 18px', border: '1px solid #334155', marginBottom: 16 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', flexWrap: 'wrap', gap: 8, paddingBottom: 12, marginBottom: 12, borderBottom: '1px solid #334155' }}>
+                <span style={{ color: '#94A3B8', fontSize: '0.95rem', fontWeight: 700 }}>📊 Tổng chi phí tháng:</span>
+                <div style={{ fontSize: '0.95rem', textAlign: 'right' }}>
+                  <FormulaExpression
+                    terms={summary.totalTerms}
+                    result={formatVND(summary.totalExpense)}
+                    resultColor="#4ADE80"
+                  />
+                </div>
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 12 }}>
+                {[
+                  {
+                    name: summary.payer1,
+                    color: '#60A5FA',
+                    paid: summary.totalQuanPaid,
+                    paidTerms: summary.quanPaidTerms,
+                    share: summary.quanShare,
+                    shareTerms: summary.quanShareTerms,
+                    net: summary.netQuan,
+                    netTerms: summary.quanNetTerms,
+                  },
+                  {
+                    name: summary.payer2,
+                    color: '#FBBF24',
+                    paid: summary.totalTriPaid,
+                    paidTerms: summary.triPaidTerms,
+                    share: summary.triShare,
+                    shareTerms: summary.triShareTerms,
+                    net: summary.netTri,
+                    netTerms: summary.triNetTerms,
+                  },
+                ].map((person) => {
+                  const netLabel =
+                    person.net > 0.001
+                      ? `+${formatVND(person.net)} (Nhận lại)`
+                      : person.net < -0.001
+                        ? `${formatVND(person.net)} (Cần trả)`
+                        : '0đ'
+                  const netColor =
+                    person.net > 0.001 ? '#4ADE80' : person.net < -0.001 ? '#FB923C' : '#94A3B8'
+
+                  return (
+                    <div
+                      key={person.name}
+                      style={{
+                        background: '#0F172A',
+                        borderRadius: 10,
+                        padding: '12px 14px',
+                        border: '1px solid #334155',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 8,
+                      }}
+                    >
+                      <div style={{ fontWeight: 800, color: person.color, fontSize: '0.92rem' }}>
+                        👤 {person.name}
+                      </div>
+
+                      <div style={{ fontSize: '0.82rem', color: '#94A3B8' }}>
+                        <div>Đã chi:</div>
+                        <div style={{ marginTop: 2 }}>
+                          {person.paidTerms.length > 1 ? (
+                            <FormulaExpression
+                              terms={person.paidTerms}
+                              result={formatVND(person.paid)}
+                              resultColor={person.color}
+                            />
+                          ) : (
+                            <strong style={{ color: person.color }}>{formatVND(person.paid)}</strong>
+                          )}
+                        </div>
+                      </div>
+
+                      <div style={{ fontSize: '0.82rem', color: '#94A3B8' }}>
+                        <div>Phần phải chịu (trách nhiệm):</div>
+                        <div style={{ marginTop: 2 }}>
+                          <FormulaExpression
+                            terms={person.shareTerms}
+                            result={formatVND(person.share)}
+                            resultColor="#F8FAFC"
+                          />
+                        </div>
+                      </div>
+
+                      <div style={{ fontSize: '0.82rem', color: '#94A3B8', paddingTop: 6, borderTop: '1px dashed #334155' }}>
+                        <div>Tổng kết cá nhân (Đã chi − Phải chịu):</div>
+                        <div style={{ marginTop: 2 }}>
+                          <FormulaExpression
+                            terms={person.netTerms}
+                            result={netLabel}
+                            resultColor={netColor}
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
+
+            {/* Grand Conclusion Result */}
+            <div
+              style={{
+                background: summary.settlement.direction === 'balanced' ? 'rgba(34, 197, 94, 0.15)' : 'rgba(249, 115, 22, 0.15)',
+                border: summary.settlement.direction === 'balanced' ? '1px solid #22C55E' : '1px solid #F97316',
+                borderRadius: 12,
+                padding: '14px 16px',
+                textAlign: 'center',
+              }}
+            >
+              <div style={{ fontSize: '0.8rem', color: '#94A3B8', fontWeight: 700, textTransform: 'uppercase', marginBottom: 4 }}>
+                HƯỚNG THANH TOÁN
+              </div>
+              <div style={{ fontSize: '1.15rem', fontWeight: 800 }}>
+                {summary.settlement.direction === 'balanced' ? (
+                  <span style={{ color: '#4ADE80' }}>🎉 Hai bên đã cân bằng chi phí (0đ)</span>
+                ) : (
+                  <span>
+                    👉 <span style={{ color: '#FB923C' }}>{summary.settlement.from}</span> cần chuyển cho{' '}
+                    <span style={{ color: '#4ADE80' }}>{summary.settlement.to}</span>:{' '}
+                    <span style={{ color: '#FB923C', fontSize: '1.3rem' }}>{formatVND(summary.settlement.amount)}</span>
+                  </span>
+                )}
+              </div>
+              {summary.settlement.formula && (
+                <div
+                  style={{
+                    marginTop: 8,
+                    padding: '6px 12px',
+                    borderRadius: 8,
+                    background: 'rgba(15, 23, 42, 0.55)',
+                    display: 'inline-block',
+                    fontSize: '0.86rem',
+                    color: '#E2E8F0',
+                  }}
+                >
+                  <FormulaExpression
+                    prefix={<span style={{ color: '#94A3B8', fontFamily: 'inherit' }}>Phép tính: </span>}
+                    terms={summary.settlement.terms}
+                    result={formatVND(summary.settlement.amount)}
+                    resultColor={summary.settlement.direction === 'balanced' ? '#4ADE80' : '#FB923C'}
+                  />
+                </div>
+              )}
+            </div>
+
+            {session.note && (
+              <div style={{ marginTop: 12, fontSize: '0.8rem', color: '#94A3B8', textAlign: 'center', fontStyle: 'italic' }}>
+                Ghi chú: {session.note}
+              </div>
+            )}
+            </div>
+            </div>
+          </div>
+          )
+        }
+
+        function RoomExpenseDetailModal({
+          session,
+          onClose,
+          onEdit,
+          onCopy,
+          onToggleSettled,
+          billCaptureRef,
+          onDownloadImage,
+        }) {
+          useModalClose({ onClose })
+
+          return (
             <div className="modal-backdrop" style={{ pointerEvents: 'auto', zIndex: 1100 }}>
               <div
                 className="modal-content"
                 style={{
-                  width: 'min(1380px, calc(100vw - 32px))',
-                  maxWidth: '1380px',
+                  width: 'calc(100vw - 32px)',
+                  maxWidth: '1760px',
                   maxHeight: '92vh',
                   display: 'flex',
                   flexDirection: 'column',
@@ -1530,252 +1891,7 @@ function FormattedMoneyInput({ value, onChange, placeholder = 'Số tiền (đ)'
 
                 {/* Scrollable Bill Content */}
                 <div style={{ flex: 1, overflowY: 'auto', padding: '20px' }}>
-                  {/* Printable / Capturable Bill Box */}
-                  <div
-                    ref={billCaptureRef}
-                    style={{
-                      background: '#0F172A',
-                      color: '#F8FAFC',
-                      borderRadius: 16,
-                      padding: '28px clamp(18px, 3vw, 40px)',
-                      boxShadow: '0 10px 30px rgba(0,0,0,0.3)',
-                      border: '1px solid #334155',
-                    }}
-                  >
-                    {/* Bill Header */}
-                    <div style={{ textAlign: 'center', borderBottom: '1px dashed #475569', paddingBottom: 16, marginBottom: 16 }}>
-                      <div style={{ fontSize: '0.8rem', color: '#94A3B8', textTransform: 'uppercase', letterSpacing: '0.1em', fontWeight: 700 }}>
-                        BẢNG QUYẾT TOÁN CHI PHÍ TRỌ
-                      </div>
-                      <h2 style={{ fontSize: '1.4rem', fontWeight: 800, color: '#38BDF8', margin: '4px 0 6px 0' }}>
-                        {session.title || `Chi phí trọ ${monthDisplay}`}
-                      </h2>
-                      <div style={{ fontSize: '0.85rem', color: '#CBD5E1', display: 'flex', justifyContent: 'center', gap: 12 }}>
-                        <span>📅 {monthDisplay}</span>
-                        {session.date && <span>• Ngày: {session.date}</span>}
-                      </div>
-                      <div style={{ marginTop: 8 }}>
-                        <span
-                          style={{
-                            display: 'inline-block',
-                            padding: '3px 10px',
-                            borderRadius: 12,
-                            fontSize: '0.78rem',
-                            fontWeight: 700,
-                            background: session.isSettled ? 'rgba(34, 197, 94, 0.2)' : 'rgba(249, 115, 22, 0.2)',
-                            color: session.isSettled ? '#4ADE80' : '#FB923C',
-                            border: session.isSettled ? '1px solid #4ADE80' : '1px solid #FB923C',
-                          }}
-                        >
-                          {session.isSettled ? '✅ ĐÃ HOÀN TẤT THANH TOÁN' : '⏳ CHỜ CHUYỂN KHOẢN'}
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* Overview metrics */}
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 10, marginBottom: 22 }}>
-                      {[
-                        { label: 'Tổng chi phí', value: formatVND(summary.totalExpense), detail: `${allExpenses.length} khoản chi`, color: '#4ADE80' },
-                        { label: 'Chi phí thiết yếu', value: formatVND(essentialTotal), detail: `${summary.totalExpense ? Math.round((essentialTotal / summary.totalExpense) * 100) : 0}% tổng bill`, color: '#38BDF8' },
-                        { label: 'Bình quân / khoản', value: formatVND(averageExpense), detail: 'Tổng bill ÷ số khoản', color: '#C4B5FD' },
-                        { label: 'Khoản cao nhất', value: largestExpense ? formatVND(largestExpense.amount) : '—', detail: largestExpense?.name || 'Chưa có dữ liệu', color: '#FBBF24' },
-                        { label: `Phần ${summary.payer1}`, value: formatVND(summary.quanShare), detail: `Đã thanh toán ${formatVND(summary.totalQuanPaid)}`, color: '#60A5FA' },
-                        { label: `Phần ${summary.payer2}`, value: formatVND(summary.triShare), detail: `Đã thanh toán ${formatVND(summary.totalTriPaid)}`, color: '#FBBF24' },
-                      ].map((metric) => (
-                        <div key={metric.label} style={{ padding: '14px 15px', borderRadius: 12, background: '#1E293B', border: '1px solid #334155', minWidth: 0 }}>
-                          <div style={{ color: '#94A3B8', fontSize: '0.77rem', fontWeight: 700, marginBottom: 7 }}>{metric.label}</div>
-                          <div style={{ color: metric.color, fontSize: '1.1rem', fontWeight: 800, overflowWrap: 'anywhere' }}>{metric.value}</div>
-                          <div style={{ color: '#64748B', fontSize: '0.74rem', marginTop: 5 }}>{metric.detail}</div>
-                        </div>
-                      ))}
-                    </div>
-
-                    {/* Highlight rent and recurring utilities separately */}
-                    <section style={{ marginBottom: 22, padding: 16, borderRadius: 14, background: 'linear-gradient(135deg, rgba(14, 116, 144, 0.2), rgba(30, 41, 59, 0.75))', border: '1px solid rgba(56, 189, 248, 0.45)' }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
-                        <div>
-                          <div style={{ color: '#7DD3FC', fontSize: '1rem', fontWeight: 800 }}>🏠 Tiền phòng & dịch vụ thiết yếu</div>
-                          <div style={{ color: '#94A3B8', fontSize: '0.78rem', marginTop: 3 }}>Tiền phòng, điện, nước sinh hoạt, Wifi / Internet</div>
-                        </div>
-                        <strong style={{ color: '#7DD3FC', fontSize: '1.15rem' }}>{formatVND(essentialTotal)}</strong>
-                      </div>
-                      {essentialExpenses.length ? renderExpenseTable(essentialExpenses, true) : (
-                        <div style={{ color: '#64748B', fontSize: '0.84rem', fontStyle: 'italic' }}>Chưa có khoản tiền phòng hoặc dịch vụ thiết yếu.</div>
-                      )}
-                    </section>
-
-                    {/* Other expenses grouped by payer */}
-                    {[
-                      { payer: summary.payer1, color: '#60A5FA', expenses: regularExpenses.filter((item) => item.payer === summary.payer1) },
-                      { payer: summary.payer2, color: '#FBBF24', expenses: regularExpenses.filter((item) => item.payer === summary.payer2) },
-                    ].map((group) => (
-                      <section key={group.payer} style={{ marginBottom: 20 }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid #334155', paddingBottom: 8, marginBottom: 10 }}>
-                          <span style={{ fontWeight: 800, color: group.color, fontSize: '0.95rem' }}>👤 {group.payer.toUpperCase()} — CÁC KHOẢN KHÁC</span>
-                          <span style={{ fontWeight: 800, color: group.color }}>{formatVND(group.expenses.reduce((total, item) => total + parseMoneyInput(item.amount), 0))}</span>
-                        </div>
-                        {group.expenses.length ? renderExpenseTable(group.expenses) : (
-                          <div style={{ color: '#64748B', fontSize: '0.82rem', fontStyle: 'italic' }}>Không có khoản chi khác.</div>
-                        )}
-                      </section>
-                    ))}
-
-                    {/* Total & Summary Breakdown Table */}
-                    <div style={{ background: '#1E293B', borderRadius: 12, padding: '16px 18px', border: '1px solid #334155', marginBottom: 16 }}>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', flexWrap: 'wrap', gap: 8, paddingBottom: 12, marginBottom: 12, borderBottom: '1px solid #334155' }}>
-                        <span style={{ color: '#94A3B8', fontSize: '0.95rem', fontWeight: 700 }}>📊 Tổng chi phí tháng:</span>
-                        <div style={{ fontSize: '0.95rem', textAlign: 'right' }}>
-                          <FormulaExpression
-                            terms={summary.totalTerms}
-                            result={formatVND(summary.totalExpense)}
-                            resultColor="#4ADE80"
-                          />
-                        </div>
-                      </div>
-
-                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 12 }}>
-                        {[
-                          {
-                            name: summary.payer1,
-                            color: '#60A5FA',
-                            paid: summary.totalQuanPaid,
-                            paidTerms: summary.quanPaidTerms,
-                            share: summary.quanShare,
-                            shareTerms: summary.quanShareTerms,
-                            net: summary.netQuan,
-                            netTerms: summary.quanNetTerms,
-                          },
-                          {
-                            name: summary.payer2,
-                            color: '#FBBF24',
-                            paid: summary.totalTriPaid,
-                            paidTerms: summary.triPaidTerms,
-                            share: summary.triShare,
-                            shareTerms: summary.triShareTerms,
-                            net: summary.netTri,
-                            netTerms: summary.triNetTerms,
-                          },
-                        ].map((person) => {
-                          const netLabel =
-                            person.net > 0.001
-                              ? `+${formatVND(person.net)} (Nhận lại)`
-                              : person.net < -0.001
-                                ? `${formatVND(person.net)} (Cần trả)`
-                                : '0đ'
-                          const netColor =
-                            person.net > 0.001 ? '#4ADE80' : person.net < -0.001 ? '#FB923C' : '#94A3B8'
-
-                          return (
-                            <div
-                              key={person.name}
-                              style={{
-                                background: '#0F172A',
-                                borderRadius: 10,
-                                padding: '12px 14px',
-                                border: '1px solid #334155',
-                                display: 'flex',
-                                flexDirection: 'column',
-                                gap: 8,
-                              }}
-                            >
-                              <div style={{ fontWeight: 800, color: person.color, fontSize: '0.92rem' }}>
-                                👤 {person.name}
-                              </div>
-
-                              <div style={{ fontSize: '0.82rem', color: '#94A3B8' }}>
-                                <div>Đã chi:</div>
-                                <div style={{ marginTop: 2 }}>
-                                  {person.paidTerms.length > 1 ? (
-                                    <FormulaExpression
-                                      terms={person.paidTerms}
-                                      result={formatVND(person.paid)}
-                                      resultColor={person.color}
-                                    />
-                                  ) : (
-                                    <strong style={{ color: person.color }}>{formatVND(person.paid)}</strong>
-                                  )}
-                                </div>
-                              </div>
-
-                              <div style={{ fontSize: '0.82rem', color: '#94A3B8' }}>
-                                <div>Phần phải chịu (trách nhiệm):</div>
-                                <div style={{ marginTop: 2 }}>
-                                  <FormulaExpression
-                                    terms={person.shareTerms}
-                                    result={formatVND(person.share)}
-                                    resultColor="#F8FAFC"
-                                  />
-                                </div>
-                              </div>
-
-                              <div style={{ fontSize: '0.82rem', color: '#94A3B8', paddingTop: 6, borderTop: '1px dashed #334155' }}>
-                                <div>Tổng kết cá nhân (Đã chi − Phải chịu):</div>
-                                <div style={{ marginTop: 2 }}>
-                                  <FormulaExpression
-                                    terms={person.netTerms}
-                                    result={netLabel}
-                                    resultColor={netColor}
-                                  />
-                                </div>
-                              </div>
-                            </div>
-                          )
-                        })}
-                      </div>
-                    </div>
-
-                    {/* Grand Conclusion Result */}
-                    <div
-                      style={{
-                        background: summary.settlement.direction === 'balanced' ? 'rgba(34, 197, 94, 0.15)' : 'rgba(249, 115, 22, 0.15)',
-                        border: summary.settlement.direction === 'balanced' ? '1px solid #22C55E' : '1px solid #F97316',
-                        borderRadius: 12,
-                        padding: '14px 16px',
-                        textAlign: 'center',
-                      }}
-                    >
-                      <div style={{ fontSize: '0.8rem', color: '#94A3B8', fontWeight: 700, textTransform: 'uppercase', marginBottom: 4 }}>
-                        HƯỚNG THANH TOÁN
-                      </div>
-                      <div style={{ fontSize: '1.15rem', fontWeight: 800 }}>
-                        {summary.settlement.direction === 'balanced' ? (
-                          <span style={{ color: '#4ADE80' }}>🎉 Hai bên đã cân bằng chi phí (0đ)</span>
-                        ) : (
-                          <span>
-                            👉 <span style={{ color: '#FB923C' }}>{summary.settlement.from}</span> cần chuyển cho{' '}
-                            <span style={{ color: '#4ADE80' }}>{summary.settlement.to}</span>:{' '}
-                            <span style={{ color: '#FB923C', fontSize: '1.3rem' }}>{formatVND(summary.settlement.amount)}</span>
-                          </span>
-                        )}
-                      </div>
-                      {summary.settlement.formula && (
-                        <div
-                          style={{
-                            marginTop: 8,
-                            padding: '6px 12px',
-                            borderRadius: 8,
-                            background: 'rgba(15, 23, 42, 0.55)',
-                            display: 'inline-block',
-                            fontSize: '0.86rem',
-                            color: '#E2E8F0',
-                          }}
-                        >
-                          <FormulaExpression
-                            prefix={<span style={{ color: '#94A3B8', fontFamily: 'inherit' }}>Phép tính: </span>}
-                            terms={summary.settlement.terms}
-                            result={formatVND(summary.settlement.amount)}
-                            resultColor={summary.settlement.direction === 'balanced' ? '#4ADE80' : '#FB923C'}
-                          />
-                        </div>
-                      )}
-                    </div>
-
-                    {session.note && (
-                      <div style={{ marginTop: 12, fontSize: '0.8rem', color: '#94A3B8', textAlign: 'center', fontStyle: 'italic' }}>
-                        Ghi chú: {session.note}
-                      </div>
-                    )}
-                  </div>
+                  <RoomBillContent session={session} captureRef={billCaptureRef} />
                 </div>
 
                 {/* Modal Actions */}

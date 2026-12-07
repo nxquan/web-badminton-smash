@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import html2canvas from 'html2canvas'
 import { Download, X, Check, Calendar, Users, Wallet, FileText, Calculator, ChevronDown, ChevronUp } from 'lucide-react'
 import { formatMoney, calculateTotals, formatEntryPerPerson, getEntryLabel, sortPlayerNames } from '../constants'
+import { useModalClose } from '../hooks/useModalClose'
 
 const WEEKDAY_LABELS = ['Chủ Nhật', 'Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6', 'Thứ 7']
 
@@ -183,6 +184,7 @@ export default function ConsolidateSessionsModal({ sessions = [], players = [], 
   const [transferTo, setTransferTo] = useState(defaultTransferTo)
   const [settledPlayers, setSettledPlayers] = useState([])
   const [exportingImage, setExportingImage] = useState(false)
+  useModalClose({ onClose })
   const [collapsedSessions, setCollapsedSessions] = useState({})
 
   const toggleSessionCollapse = (sessionId) => {

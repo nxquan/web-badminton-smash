@@ -1169,6 +1169,17 @@ select option {
   min-width: 420px;
 }
 
+.room-year-divider td {
+  background: var(--color-court-green-soft);
+  border-top: 2px solid var(--primary);
+  padding-top: 10px;
+  padding-bottom: 10px;
+}
+
+.room-year-divider:first-child td {
+  border-top: none;
+}
+
 .history-group-row td {
   font-weight: 700;
   color: #0F172A;

@@ -19,6 +19,7 @@ import ComboConfigPage from './pages/ComboConfigPage'
 import SettingsPage from './pages/SettingsPage'
 import RoomExpensesPage from './pages/RoomExpensesPage'
 import { getRandomCartoonAvatarUrl } from './utils/avatarUtils'
+import { useModalClose } from './hooks/useModalClose'
 
 const EXPENSE_EMOJI_CATEGORIES = [
   {
@@ -149,6 +150,7 @@ export default function App() {
   const [isAddSessionModalOpen, setIsAddSessionModalOpen] = useState(false)
   const [newSessionDate, setNewSessionDate] = useState(new Date().toISOString().split('T')[0])
   const [isEditingSessionInModal, setIsEditingSessionInModal] = useState(false)
+  const [isSessionFormDirty, setIsSessionFormDirty] = useState(false)
   const dbInitializedRef = useRef(false)
 
   const getErrorMessage = useCallback((err, fallback) => {
@@ -194,8 +196,13 @@ export default function App() {
     })
   }, [])
 
+  const pendingMutationsRef = useRef(0)
   const runToastMutation = useCallback((promise, messages) => {
     if (!mongoApi.isConfigured) return promise
+    pendingMutationsRef.current += 1
+    Promise.resolve(promise).finally(() => {
+      pendingMutationsRef.current = Math.max(0, pendingMutationsRef.current - 1)
+    })
     return toast.promise(promise, {
       pending: messages.pending,
       success: messages.success,
@@ -467,6 +474,56 @@ export default function App() {
       })
   }, [getErrorMessage, normalizeSessionForStorage])
 
+  // Background refresh: the initial load runs once, so re-fetch when the user
+  // navigates in the sidebar or comes back to the tab, to pick up changes made
+  // elsewhere (another device, the API, ...). Silent; skipped while a save is in flight.
+  const lastRefreshRef = useRef(0)
+  const refreshData = useCallback(async (view, { force = false } = {}) => {
+    if (!mongoApi.isConfigured || !dbInitializedRef.current) return
+    if (pendingMutationsRef.current > 0) return
+    const now = Date.now()
+    if (!force && now - lastRefreshRef.current < 3000) return
+    lastRefreshRef.current = now
+
+    try {
+      if (view === 'room-expenses') {
+        const list = await mongoApi.getAllRoomExpenses()
+        if (pendingMutationsRef.current > 0 || !Array.isArray(list)) return
+        setRoomExpenses(list)
+        try {
+          localStorage.setItem('badminton_room_expenses', JSON.stringify(list))
+        } catch (_) {}
+        return
+      }
+
+      const [docs, fetchedPlayers] = await Promise.all([mongoApi.getAllSessions(), mongoApi.getAllPlayers()])
+      if (pendingMutationsRef.current > 0 || !Array.isArray(docs) || !Array.isArray(fetchedPlayers)) return
+      // Legacy string player lists are only handled by the initial load
+      if (fetchedPlayers.length && typeof fetchedPlayers[0] === 'string') return
+      const resolvedPlayers = fetchedPlayers.filter(
+        (p) => p && p.name && String(p.name).trim() !== '[object Object]'
+      )
+      setPlayers(resolvedPlayers)
+      setSessions(docs.map((doc) => normalizeSessionForStorage(doc, resolvedPlayers)))
+    } catch (err) {
+      console.warn('Background refresh failed:', err)
+    }
+  }, [normalizeSessionForStorage])
+
+  const currentViewRef = useRef(sidebarView.view)
+  currentViewRef.current = sidebarView.view
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void refreshData(currentViewRef.current)
+    }
+    window.addEventListener('focus', onVisible)
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      window.removeEventListener('focus', onVisible)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [refreshData])
+
   const handleSaveSession = useCallback((session) => {
     const normalizedSession = normalizeSessionForStorage(session, players)
     const isExisting = sessions.some((item) => item.id === normalizedSession.id)
@@ -477,6 +534,7 @@ export default function App() {
         : [normalizedSession, ...prev]
       return next
     })
+    setIsSessionFormDirty(false)
     setCurrentSession(null)
     setIsAddSessionModalOpen(false)
     setViewingSession(normalizedSession)
@@ -594,6 +652,7 @@ export default function App() {
   }, [newSessionDate])
 
   const handleBack = useCallback(() => {
+    setIsSessionFormDirty(false)
     setCurrentSession(null)
     setIsAddSessionModalOpen(false)
     if (!isEditingSessionInModal) {
@@ -872,6 +931,48 @@ export default function App() {
     setEditExpenseTypeEmoji('🧾')
   }, [editExpenseTypeValue, editExpenseTypeLabel, editExpenseTypeEmoji, handleEditExpenseType])
 
+  // ESC / ✕ / Đóng: close modals, warn when the form has unsaved changes
+  const editingPlayer = players.find((p) => p.id === editPlayerId)
+  const editingExpenseType = expenseTypes.find((t) => t.value === editExpenseTypeValue)
+
+  const requestCloseAddPlayer = useModalClose({
+    isOpen: isAddPlayerModalOpen,
+    isDirty: Boolean(playerInputValue.trim() || playerAvatarSource.trim()),
+    onClose: () => {
+      setIsAddPlayerModalOpen(false)
+      setPlayerAvatarSource('')
+    },
+  })
+  const requestCloseEditPlayer = useModalClose({
+    isOpen: isEditPlayerModalOpen,
+    isDirty: Boolean(editingPlayer) && (
+      editPlayerNewName.trim() !== String(editingPlayer.name || '').trim() ||
+      editPlayerAvatarSource.trim() !== String(editingPlayer.avatarSource || '').trim()
+    ),
+    onClose: () => {
+      setIsEditPlayerModalOpen(false)
+      setEditPlayerAvatarSource('')
+    },
+  })
+  const requestCloseAddExpenseType = useModalClose({
+    isOpen: isAddExpenseTypeModalOpen,
+    isDirty: Boolean(expenseTypeLabel.trim()) || expenseTypeEmoji !== '🧾',
+    onClose: () => setIsAddExpenseTypeModalOpen(false),
+  })
+  const requestCloseEditExpenseType = useModalClose({
+    isOpen: isEditExpenseTypeModalOpen,
+    isDirty: Boolean(editingExpenseType) && (
+      editExpenseTypeLabel.trim() !== String(editingExpenseType.label || '').trim() ||
+      editExpenseTypeEmoji !== editingExpenseType.emoji
+    ),
+    onClose: () => setIsEditExpenseTypeModalOpen(false),
+  })
+  const requestCloseSessionModal = useModalClose({
+    isOpen: isAddSessionModalOpen && Boolean(currentSession),
+    isDirty: isSessionFormDirty,
+    onClose: handleBack,
+  })
+
   const playerStats = useMemo(() => {
     const playerNames = sortPlayerNames(players.map((p) => p.name))
     const stats = {}
@@ -981,7 +1082,11 @@ export default function App() {
           theme={theme}
           onSelectTheme={setTheme}
           className={isSidebarOpen ? 'mobile-open' : 'collapsed'}
-          onSelectMenu={(view) => { setSidebarView({ view, session: null }); setIsSidebarOpen(false) }}
+          onSelectMenu={(view) => {
+            setSidebarView({ view, session: null })
+            setIsSidebarOpen(false)
+            void refreshData(view, { force: true })
+          }}
         />
 
           <div className="app-content" style={{ flex: 1 }}>
@@ -993,7 +1098,7 @@ export default function App() {
                 expenseTypes={expenseTypes}
                 onNewSession={handleNewSession}
                 onViewSession={handleViewSession}
-                onNavigateTab={(view) => setSidebarView({ view, session: null })}
+                onNavigateTab={(view) => { setSidebarView({ view, session: null }); void refreshData(view, { force: true }) }}
               />
             )}
             {sidebarView.view === 'room-expenses' && (
@@ -1168,7 +1273,7 @@ export default function App() {
           <div className="modal-content">
             <div className="modal-header">
               <h2>Thêm người chơi</h2>
-              <button className="modal-close" onClick={() => { setIsAddPlayerModalOpen(false); setPlayerAvatarSource('') }}>✕</button>
+              <button className="modal-close" onClick={requestCloseAddPlayer}>✕</button>
             </div>
             <div className="modal-body">
               <div className="form-group">
@@ -1227,7 +1332,7 @@ export default function App() {
           <div className="modal-content">
             <div className="modal-header">
               <h2>Thêm loại kinh phí</h2>
-              <button className="modal-close" onClick={() => setIsAddExpenseTypeModalOpen(false)}>✕</button>
+              <button className="modal-close" onClick={requestCloseAddExpenseType}>✕</button>
             </div>
             <div className="modal-body">
               <div className="form-group">
@@ -1268,7 +1373,7 @@ export default function App() {
               </div>
             </div>
             <div className="modal-footer">
-              <button className="btn btn-outline" onClick={() => setIsAddExpenseTypeModalOpen(false)}>Đóng</button>
+              <button className="btn btn-outline" onClick={requestCloseAddExpenseType}>Đóng</button>
               <button className="btn btn-primary" onClick={handleCreateExpenseType}>Tạo</button>
             </div>
           </div>
@@ -1281,7 +1386,7 @@ export default function App() {
           <div className="modal-content">
             <div className="modal-header">
               <h2>Chỉnh sửa người chơi</h2>
-              <button className="modal-close" onClick={() => { setIsEditPlayerModalOpen(false); setEditPlayerAvatarSource('') }}>✕</button>
+              <button className="modal-close" onClick={requestCloseEditPlayer}>✕</button>
             </div>
             <div className="modal-body">
               <div className="form-group">
@@ -1331,7 +1436,7 @@ export default function App() {
               </div>
             </div>
             <div className="modal-footer">
-              <button className="btn btn-outline" onClick={() => { setIsEditPlayerModalOpen(false); setEditPlayerAvatarSource('') }}>Đóng</button>
+              <button className="btn btn-outline" onClick={requestCloseEditPlayer}>Đóng</button>
               <button className="btn btn-primary" onClick={handleUpdatePlayerFromModal}>Lưu</button>
             </div>
           </div>
@@ -1344,7 +1449,7 @@ export default function App() {
           <div className="modal-content">
             <div className="modal-header">
               <h2>Chỉnh sửa loại kinh phí</h2>
-              <button className="modal-close" onClick={() => setIsEditExpenseTypeModalOpen(false)}>✕</button>
+              <button className="modal-close" onClick={requestCloseEditExpenseType}>✕</button>
             </div>
             <div className="modal-body">
               <div className="form-group">
@@ -1385,7 +1490,7 @@ export default function App() {
               </div>
             </div>
             <div className="modal-footer">
-              <button className="btn btn-outline" onClick={() => setIsEditExpenseTypeModalOpen(false)}>Đóng</button>
+              <button className="btn btn-outline" onClick={requestCloseEditExpenseType}>Đóng</button>
               <button className="btn btn-primary" onClick={handleUpdateExpenseTypeFromModal}>Lưu</button>
             </div>
           </div>
@@ -1398,7 +1503,7 @@ export default function App() {
           <div className="modal-content" style={{ maxWidth: '1400px', maxHeight: '90vh', padding: 16 }}>
             <div className="modal-header">
               <h2>{isEditingSessionInModal ? 'Chỉnh sửa phiên' : 'Phiên đánh mới'}</h2>
-              <button className="modal-close" onClick={handleBack}>✕</button>
+              <button className="modal-close" onClick={requestCloseSessionModal}>✕</button>
             </div>
             <div style={{ overflow: 'auto', flex: 1 }}>
               <SessionForm
@@ -1410,7 +1515,8 @@ export default function App() {
                 onAddPlayerName={handleAddPlayerName}
                 onAddExpenseType={handleAddExpenseType}
                 onSave={handleSaveSession}
-                onCancel={handleBack}
+                onCancel={requestCloseSessionModal}
+                onDirtyChange={setIsSessionFormDirty}
               />
             </div>
           </div>
