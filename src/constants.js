@@ -129,6 +129,32 @@ export function getEntryLabel(entry, expenseTypes = DEFAULT_EXPENSE_TYPES) {
   return entry.note ? `${label} : ${entry.note}` : label
 }
 
+// Per-person share of one entry, in the same order as entry.people.
+// Equal split by default; `amounts` (one per person) when the entry uses detailed amounts.
+export function getEntryShares(entry, peopleCount = (entry?.people || []).length) {
+  if (!entry || peopleCount <= 0) return []
+  const amounts = Array.isArray(entry.amounts) ? entry.amounts : []
+  const useDetailedAmounts =
+    (entry.useDetailedAmounts === true ||
+      (entry.useDetailedAmounts === undefined && amounts.length === peopleCount)) &&
+    amounts.length === peopleCount
+
+  return Array.from({ length: peopleCount }, (_, index) =>
+    useDetailedAmounts ? Number(amounts[index]) : Number(entry.amount) / peopleCount
+  )
+}
+
+// Display text for the "per person" column: one value when everyone pays the same,
+// otherwise the min–max range. Amounts are in thousands of VND.
+export function formatEntryPerPerson(entry) {
+  const shares = getEntryShares(entry).filter((v) => Number.isFinite(v) && v >= 0)
+  if (shares.length === 0) return '-'
+  const min = Math.min(...shares)
+  const max = Math.max(...shares)
+  const fmt = (v) => formatMoney(Math.round(v * 1000))
+  return Math.round(min * 1000) === Math.round(max * 1000) ? fmt(min) : `${fmt(min)} – ${fmt(max)}`
+}
+
 export function calculateTotals(entries) {
   const totals = {}
 
@@ -151,15 +177,11 @@ export function calculateTotals(entries) {
     const people = Array.isArray(entry.people) ? entry.people.map(normalizePersonKey).filter(Boolean) : []
     if (people.length === 0 || entry.amount <= 0) continue
 
-    const amounts = Array.isArray(entry.amounts) ? entry.amounts : []
-    const useDetailedAmounts =
-      (entry.useDetailedAmounts === true ||
-        (entry.useDetailedAmounts === undefined && amounts.length === people.length)) &&
-      amounts.length === people.length
+    const shares = getEntryShares(entry, people.length)
 
     for (let index = 0; index < people.length; index += 1) {
       const person = people[index]
-      const amountForPerson = useDetailedAmounts ? Number(amounts[index]) : entry.amount / people.length
+      const amountForPerson = shares[index]
       if (!Number.isFinite(amountForPerson) || amountForPerson < 0) continue
       totals[person] = (totals[person] || 0) + amountForPerson
     }

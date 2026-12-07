@@ -1,7 +1,11 @@
-import { useEffect, useMemo, useState, Fragment } from 'react'
+import { useEffect, useMemo, useRef, useState, Fragment } from 'react'
+import { createPortal } from 'react-dom'
 import html2canvas from 'html2canvas'
-import { Download, Copy, Image as ImageIcon, ArrowLeft, Pencil, Check, Receipt, Calculator, Calendar } from 'lucide-react'
-import { formatMoney, calculateTotals, getEntryLabel, sortPlayerNames, sortExpenseTypes } from '../constants'
+import { Download, Eye, Copy, Image as ImageIcon, ArrowLeft, Pencil, Check, Receipt, Calculator, Calendar } from 'lucide-react'
+import { formatMoney, calculateTotals, formatEntryPerPerson, getEntryLabel, sortPlayerNames, sortExpenseTypes } from '../constants'
+
+const escapeHtml = (value) =>
+  String(value ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch])
 
 const BADMINTON_EXPENSE_TYPES = new Set(['san', 'cau', 'tra-da'])
 
@@ -98,6 +102,7 @@ export default function SessionResult({ session, expenseTypes, onBack, onUpdateS
   const [transferTo, setTransferTo] = useState(defaultTransferTo)
   const [settledPlayers, setSettledPlayers] = useState(session.settledPlayers || [])
   const [exportingImage, setExportingImage] = useState(false)
+  const [billPreviewUrl, setBillPreviewUrl] = useState('')
   const [copyingImage, setCopyingImage] = useState(false)
   const [copyingText, setCopyingText] = useState(false)
 
@@ -268,33 +273,30 @@ export default function SessionResult({ session, expenseTypes, onBack, onUpdateS
             </div>
             <table style="width: 100%; border-collapse: collapse; border-radius: 10px; overflow: hidden; border: 1px solid #E2E8F0; font-size: 0.82rem; table-layout: fixed;">
               <colgroup>
-                <col style="width: 32%;" />
-                <col style="width: 18%;" />
-                <col style="width: 16%;" />
+                <col style="width: 24%;" />
+                <col style="width: 15%;" />
                 <col style="width: 14%;" />
-                <col style="width: 20%;" />
+                <col style="width: 31%;" />
+                <col style="width: 16%;" />
               </colgroup>
               <thead>
                 <tr style="background: #F8FAFC; color: #475569; border-bottom: 1.5px solid #E2E8F0; text-align: left;">
                   <th style="padding: 9px 12px; white-space: nowrap;">Khoản chi</th>
                   <th style="padding: 9px 12px; white-space: nowrap;">Người ứng trả</th>
                   <th style="padding: 9px 12px; text-align: right; white-space: nowrap;">Số tiền</th>
-                  <th style="padding: 9px 12px; text-align: center; white-space: nowrap;">Số người</th>
+                  <th style="padding: 9px 12px; white-space: nowrap;">Người</th>
                   <th style="padding: 9px 12px; text-align: right; white-space: nowrap;">Chia lẻ /người</th>
                 </tr>
               </thead>
               <tbody>
-                ${normalizedEntries.map((e, idx) => {
-      const perPerson = (Array.isArray(e.amounts) && e.amounts.length === e.people.length)
-        ? e.amounts.reduce((sum, v) => sum + Number(v || 0), 0)
-        : e.amount / (e.people.length || 1)
+                ${sortedEntries.map((e, idx) => {
       return `
                     <tr style="border-bottom: 1px solid #F1F5F9; background: ${idx % 2 === 0 ? '#FFFFFF' : '#F8FAFC'};">
                       <td style="padding: 9px 12px; font-weight: 700; color: #0F172A; word-break: break-word; white-space: normal; line-height: 1.35;">${getEntryLabel(e, expenseTypes)}</td>
                       <td style="padding: 9px 12px; color: #334155; word-break: break-word; white-space: normal; line-height: 1.35;">${e.payer}</td>
                       <td style="padding: 9px 12px; text-align: right; font-weight: 700; color: #0F172A; white-space: nowrap;">${formatMoney(Math.round(e.amount * 1000))}</td>
-                      <td style="padding: 9px 12px; text-align: center; color: #64748B; white-space: nowrap;">${e.people.length} người</td>
-                      <td style="padding: 9px 12px; text-align: right; font-weight: 700; color: #16A34A; white-space: nowrap;">${formatMoney(Math.round(perPerson * 1000))}</td>
+                      <td style="padding: 9px 12px; color: #334155; word-break: break-word; white-space: normal; line-height: 1.35;">${sortPlayerNames(e.people).map(escapeHtml).join(', ')} <span style="color: #94A3B8; font-weight: 600; white-space: nowrap;">(${e.people.length})</span></td>
+                      <td style="padding: 9px 12px; text-align: right; font-weight: 700; color: #16A34A; white-space: nowrap;">${formatEntryPerPerson(e)}</td>
                     </tr>
                   `
     }).join('')}
@@ -309,17 +311,17 @@ export default function SessionResult({ session, expenseTypes, onBack, onUpdateS
             </div>
             <table style="width: 100%; border-collapse: collapse; border-radius: 10px; overflow: hidden; border: 1px solid #E2E8F0; font-size: 0.82rem; table-layout: fixed;">
               <colgroup>
-                <col style="width: 28%;" />
-                <col style="width: 16%;" />
-                <col style="width: 16%;" />
                 <col style="width: 24%;" />
+                <col style="width: 15%;" />
+                <col style="width: 20%;" />
+                <col style="width: 25%;" />
                 <col style="width: 16%;" />
               </colgroup>
               <thead>
                 <tr style="background: #F8FAFC; color: #475569; border-bottom: 1.5px solid #E2E8F0; text-align: left;">
                   <th style="padding: 9px 12px; white-space: nowrap;">Vận động viên</th>
                   <th style="padding: 9px 12px; text-align: right; white-space: nowrap;">Phải trả</th>
-                  <th style="padding: 9px 12px; text-align: right; white-space: nowrap;">Đã trả trước</th>
+                  <th style="padding: 9px 10px; text-align: right; white-space: normal; line-height: 1.25; background: #DBEAFE; color: #1D4ED8;">💳 Đã trả trước</th>
                   <th style="padding: 9px 12px; text-align: right; line-height: 1.25;">
                     <div style="font-size: 0.7rem; color: #64748B; font-weight: 700;">CẦN CHUYỂN CHO</div>
                     <div style="color: #15803D; font-weight: 800; word-break: break-word; white-space: normal;">${transferTo || 'Trưởng nhóm'}</div>
@@ -344,7 +346,11 @@ export default function SessionResult({ session, expenseTypes, onBack, onUpdateS
                         </div>
                       </td>
                       <td style="padding: 9px 12px; text-align: right; font-weight: 700; color: #0F172A; white-space: nowrap;">${formatMoney(Math.round(amount * 1000))}</td>
-                      <td style="padding: 9px 12px; text-align: right; color: #64748B; white-space: nowrap;">${paid > 0 ? formatMoney(Math.round(paid * 1000)) : '-'}</td>
+                      <td style="padding: 9px 10px; text-align: right; white-space: nowrap; overflow: hidden; background: #EFF6FF; border-left: 1px solid #DBEAFE; border-right: 1px solid #DBEAFE;">
+                        ${paid > 0
+          ? `<span style="font-weight: 800; color: #1D4ED8; background: #DBEAFE; padding: 2px 7px; border-radius: 999px; display: inline-block; max-width: 100%; box-sizing: border-box;">${formatMoney(Math.round(paid * 1000))}</span>`
+          : '<span style="color: #94A3B8;">-</span>'}
+                      </td>
                       <td style="padding: 9px 12px; text-align: right; font-weight: 800; color: ${oweAmountToTarget > 0 ? '#EA580C' : '#16A34A'}; white-space: nowrap;">
                         ${isTransferTarget ? '0 VND (Nhận tiền)' : (oweAmountToTarget > 0 ? formatMoney(Math.round(oweAmountToTarget * 1000)) : '0 VND')}
                       </td>
@@ -359,17 +365,6 @@ export default function SessionResult({ session, expenseTypes, onBack, onUpdateS
               </tbody>
             </table>
           </div>
-
-          ${transferTo ? `
-            <!-- Bottom Payment Transfer Info -->
-            <div style="background: linear-gradient(135deg, #F8FAFC 0%, #F1F5F9 100%); border: 1.5px solid #E2E8F0; border-radius: 14px; padding: 14px 18px;">
-              <div style="font-size: 0.9rem; font-weight: 800; color: #0F172A; margin-bottom: 4px;">📲 THANH TOÁN CHUYỂN KHOẢN NHANH</div>
-              <div style="font-size: 0.8rem; color: #475569; line-height: 1.4;">
-                Vui lòng chuyển khoản chi phí phiên cầu cho <strong>${transferTo}</strong>.<br/>
-                Cú pháp CK: <code style="background: #E2E8F0; padding: 2px 7px; border-radius: 6px; color: #0F172A; font-weight: 800; word-break: break-word;">${transferTo} Cau Long ${session.date || ''}</code>
-              </div>
-            </div>
-          ` : ''}
 
           <!-- Footer Watermark -->
           <div style="text-align: center; margin-top: 16px; padding-top: 10px; border-top: 1px solid #E2E8F0; font-size: 0.75rem; color: #94A3B8; font-weight: 600;">
@@ -405,6 +400,64 @@ export default function SessionResult({ session, expenseTypes, onBack, onUpdateS
       }
     }
   }
+
+  const billFileName = `badminton-result-${session.date || new Date().toISOString().split('T')[0]}.png`
+
+  const downloadBillUrl = (url) => {
+    const a = document.createElement('a')
+    a.href = url
+    a.download = billFileName
+    a.click()
+  }
+
+  const handleExportBill = async () => {
+    try {
+      setExportingImage(true)
+      const blob = await generateBillImage()
+      const url = URL.createObjectURL(blob)
+      downloadBillUrl(url)
+      URL.revokeObjectURL(url)
+    } catch (e) {
+      console.error('Export image error', e)
+    } finally {
+      setExportingImage(false)
+    }
+  }
+
+  const handlePreviewBill = async () => {
+    try {
+      setExportingImage(true)
+      const blob = await generateBillImage()
+      setBillPreviewUrl(URL.createObjectURL(blob))
+    } catch (e) {
+      console.error('Preview image error', e)
+    } finally {
+      setExportingImage(false)
+    }
+  }
+
+  const closeBillPreview = () => {
+    setBillPreviewUrl((url) => {
+      if (url) URL.revokeObjectURL(url)
+      return ''
+    })
+  }
+
+  // Close preview with Escape; release the object URL if the component unmounts while open
+  useEffect(() => {
+    if (!billPreviewUrl) return undefined
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') closeBillPreview()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [billPreviewUrl])
+
+  const billPreviewUrlRef = useRef('')
+  billPreviewUrlRef.current = billPreviewUrl
+  useEffect(() => () => {
+    if (billPreviewUrlRef.current) URL.revokeObjectURL(billPreviewUrlRef.current)
+  }, [])
 
   const sortedEntries = useMemo(() => {
     const orderMap = sortExpenseTypes(expenseTypes || []).reduce((m, t, i) => {
@@ -589,9 +642,6 @@ export default function SessionResult({ session, expenseTypes, onBack, onUpdateS
                   return (
                     <Fragment key={group.type}>
                       {group.items.map((entry, itemIndex) => {
-                        const perPerson = (Array.isArray(entry.amounts) && entry.amounts.length === entry.people.length)
-                          ? entry.amounts.reduce((sum, value) => sum + Number(value || 0), 0)
-                          : entry.amount / entry.people.length
                         const isFirstInGroup = itemIndex === 0
                         const bgColor = groupIndex % 2 === 0 ? 'rgba(59, 130, 246, 0.15)' : 'rgba(255, 255, 255, 0.5)'
                         const borderTop = isFirstInGroup ? '1px solid rgba(59, 130, 246, 1)' : 'none'
@@ -643,7 +693,7 @@ export default function SessionResult({ session, expenseTypes, onBack, onUpdateS
                               </div>
                             </td>
                             <td style={{ textAlign: 'right', paddingRight: '8px', whiteSpace: 'nowrap', color: 'var(--success)', fontWeight: 600, fontSize: '0.8rem' }}>
-                              {formatMoney(Math.round(perPerson * 1000))}
+                              {formatEntryPerPerson(entry)}
                             </td>
                           </tr>
                         )
@@ -667,23 +717,16 @@ export default function SessionResult({ session, expenseTypes, onBack, onUpdateS
               <button
                 type="button"
                 className="btn btn-outline"
-                onClick={async () => {
-                  try {
-                    setExportingImage(true)
-                    const blob = await generateBillImage()
-                    const url = URL.createObjectURL(blob)
-                    const a = document.createElement('a')
-                    a.href = url
-                    const dateStr = (session.date || new Date().toISOString().split('T')[0])
-                    a.download = `badminton-result-${dateStr}.png`
-                    a.click()
-                    URL.revokeObjectURL(url)
-                  } catch (e) {
-                    console.error('Export image error', e)
-                  } finally {
-                    setExportingImage(false)
-                  }
-                }}
+                onClick={handlePreviewBill}
+                disabled={exportingImage}
+                style={{ marginRight: '8px' }}
+              >
+                <Eye size={16} /> {exportingImage ? 'Đang tạo...' : 'Preview Bill'}
+              </button>
+              <button
+                type="button"
+                className="btn btn-outline"
+                onClick={handleExportBill}
                 disabled={exportingImage}
               >
                 <Download size={16} /> Export Bill
@@ -953,6 +996,37 @@ export default function SessionResult({ session, expenseTypes, onBack, onUpdateS
             </tbody>
           </table>
         </div>
+      )}
+
+      {billPreviewUrl && createPortal(
+        <div className="modal-backdrop" onClick={closeBillPreview}>
+          <div
+            className="modal-content"
+            style={{ maxWidth: '920px', width: '96%' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="modal-header">
+              <h2>Xem trước Bill</h2>
+              <button type="button" className="modal-close" onClick={closeBillPreview} aria-label="Đóng">✕</button>
+            </div>
+            <div className="modal-body" style={{ alignItems: 'center' }}>
+              <img
+                src={billPreviewUrl}
+                alt={`Bill phiên cầu ${formattedDate}`}
+                style={{ width: '100%', height: 'auto', borderRadius: '12px', display: 'block' }}
+              />
+            </div>
+            <div className="modal-footer">
+              <button type="button" className="btn btn-outline" onClick={closeBillPreview}>
+                Đóng
+              </button>
+              <button type="button" className="btn btn-primary" onClick={() => downloadBillUrl(billPreviewUrl)}>
+                <Download size={16} /> Tải xuống
+              </button>
+            </div>
+          </div>
+        </div>,
+        document.body
       )}
     </div>
   )

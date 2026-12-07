@@ -2,7 +2,7 @@ import { useState, useMemo, useEffect, Fragment } from 'react'
 import { createPortal } from 'react-dom'
 import html2canvas from 'html2canvas'
 import { Download, X, Check, Calendar, Users, Wallet, FileText, Calculator, ChevronDown, ChevronUp } from 'lucide-react'
-import { formatMoney, calculateTotals, getEntryLabel, sortPlayerNames } from '../constants'
+import { formatMoney, calculateTotals, formatEntryPerPerson, getEntryLabel, sortPlayerNames } from '../constants'
 
 const WEEKDAY_LABELS = ['Chủ Nhật', 'Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6', 'Thứ 7']
 
@@ -299,16 +299,13 @@ export default function ConsolidateSessionsModal({ sessions = [], players = [], 
                   </thead>
                   <tbody>
                     ${s.normalizedEntries.map((e) => {
-                      const perPerson = (Array.isArray(e.amounts) && e.amounts.length === e.people.length)
-                        ? e.amounts.reduce((sum, v) => sum + Number(v || 0), 0)
-                        : (e.people.length > 0 ? e.amount / e.people.length : 0)
                       return `
                         <tr style="border-bottom: 1px solid #F1F5F9;">
                           <td style="padding: 8px 12px; font-weight: 700; color: #0F172A; word-break: break-word;">${getEntryLabel(e, expenseTypes)}</td>
                           <td style="padding: 8px 12px; color: #334155;">${e.payer}</td>
                           <td style="padding: 8px 12px; text-align: right; font-weight: 700; color: #0F172A;">${formatMoney(Math.round(e.amount * 1000))}</td>
                           <td style="padding: 8px 12px; text-align: center; color: #64748B;">${e.people.length} người</td>
-                          <td style="padding: 8px 12px; text-align: right; font-weight: 700; color: #16A34A;">${formatMoney(Math.round(perPerson * 1000))}</td>
+                          <td style="padding: 8px 12px; text-align: right; font-weight: 700; color: #16A34A;">${formatEntryPerPerson(e)}</td>
                         </tr>
                       `
                     }).join('')}
@@ -585,9 +582,6 @@ export default function ConsolidateSessionsModal({ sessions = [], players = [], 
                           </thead>
                           <tbody>
                             {session.normalizedEntries.map((e) => {
-                              const perPerson = (Array.isArray(e.amounts) && e.amounts.length === e.people.length)
-                                ? e.amounts.reduce((sum, v) => sum + Number(v || 0), 0)
-                                : (e.people.length > 0 ? e.amount / e.people.length : 0)
                               return (
                                 <tr key={e.id}>
                                   <td style={{ wordBreak: 'break-word' }}>{getEntryLabel(e, expenseTypes)}</td>
@@ -595,7 +589,7 @@ export default function ConsolidateSessionsModal({ sessions = [], players = [], 
                                   <td style={{ textAlign: 'right', fontWeight: 700, wordBreak: 'break-word' }}>{formatMoney(Math.round(e.amount * 1000))}</td>
                                   <td style={{ textAlign: 'center', color: '#64748B', wordBreak: 'break-word' }}>{e.people.length} người</td>
                                   <td style={{ textAlign: 'right', fontWeight: 700, color: 'var(--success)', wordBreak: 'break-word' }}>
-                                    {formatMoney(Math.round(perPerson * 1000))}
+                                    {formatEntryPerPerson(e)}
                                   </td>
                                 </tr>
                               )
