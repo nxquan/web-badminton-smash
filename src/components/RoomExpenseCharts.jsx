@@ -1,13 +1,24 @@
 import { useMemo } from 'react'
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Cell, LabelList } from 'recharts'
 import { BarChart3, PieChart } from 'lucide-react'
-import { calculateRoomExpenseSummary, formatMonthDisplay, formatVND, parseMoneyInput, DEFAULT_ROOMMATES } from '../utils/roomExpenseUtils'
+import { calculateRoomExpenseSummary, formatMonthDisplay, formatVND, parseMoneyInput } from '../utils/roomExpenseUtils'
 
-// Series colors follow the roommate (validated for CVD + contrast in light and dark mode)
-const PAYER1_COLOR = '#3B82F6'
-const PAYER2_COLOR = '#D97706'
+// Chart colors (validated for CVD + contrast in light and dark mode)
+const MONTH_COLOR = '#3B82F6'
 const CATEGORY_COLOR = '#16A34A'
 const MAX_CATEGORIES = 8
+
+const formatPercent = (value) => {
+  if (!Number.isFinite(value) || value <= 0) return '0%'
+  if (value < 1) return '<1%'
+  return `${value >= 10 ? Math.round(value) : value.toFixed(1).replace(/\.0$/, '')}%`
+}
+
+const formatMonthChange = (change) => {
+  if (change === null || change === undefined) return null
+  if (change === 0) return 'Bằng tháng trước'
+  return `${change > 0 ? 'Tăng' : 'Giảm'} ${formatVND(Math.abs(change))} so với tháng trước`
+}
 
 const formatAxisMoney = (value) => {
   if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(value % 1_000_000 === 0 ? 0 : 1)}tr`
@@ -20,7 +31,7 @@ const shortMonth = (month) => {
   return year && m ? `T${Number(m)}/${year.slice(2)}` : month
 }
 
-function TooltipBox({ title, rows }) {
+function TooltipBox({ title, rows, footer }) {
   return (
     <div
       style={{
@@ -44,16 +55,8 @@ function TooltipBox({ title, rows }) {
           <strong style={{ color: 'var(--text)' }}>{formatVND(row.value)}</strong>
         </div>
       ))}
+      {footer && <div style={{ marginTop: 4, color: 'var(--text-secondary)' }}>{footer}</div>}
     </div>
-  )
-}
-
-function LegendItem({ color, label }) {
-  return (
-    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: '0.78rem', color: 'var(--text-secondary)', fontWeight: 600 }}>
-      <span style={{ width: 10, height: 10, borderRadius: 2, background: color, display: 'inline-block' }} />
-      {label}
-    </span>
   )
 }
 
@@ -69,27 +72,26 @@ const titleStyle = { display: 'flex', alignItems: 'center', gap: 6, fontWeight: 
 
 /**
  * Two charts for the room-expense page:
- * 1. Monthly spending (all months, stacked by who prepaid); the filtered month is emphasised.
+ * 1. Total spending per month (all months); the filtered month is emphasised.
  * 2. Spending by expense item for the sessions in the current filter.
  */
 export default function RoomExpenseCharts({ allSessions = [], filteredSessions = [], selectedMonth = 'all', scopeLabel: scopeLabelProp }) {
-  const payer1 = DEFAULT_ROOMMATES.payer1
-  const payer2 = DEFAULT_ROOMMATES.payer2
-
   const monthlyData = useMemo(() => {
     const byMonth = new Map()
     for (const session of allSessions) {
       if (!session?.month) continue
       const summary = calculateRoomExpenseSummary(session)
-      const row = byMonth.get(session.month) || { month: session.month, payer1: 0, payer2: 0, total: 0 }
-      row.payer1 += summary.totalQuanPaid
-      row.payer2 += summary.totalTriPaid
+      const row = byMonth.get(session.month) || { month: session.month, total: 0 }
       row.total += summary.totalExpense
       byMonth.set(session.month, row)
     }
     return [...byMonth.values()]
       .sort((a, b) => a.month.localeCompare(b.month))
-      .map((row) => ({ ...row, label: shortMonth(row.month) }))
+      .map((row, index, rows) => ({
+        ...row,
+        label: shortMonth(row.month),
+        change: index > 0 ? row.total - rows[index - 1].total : null,
+      }))
   }, [allSessions])
 
   const categoryData = useMemo(() => {
@@ -102,10 +104,14 @@ export default function RoomExpenseCharts({ allSessions = [], filteredSessions =
       }
     }
     const sorted = [...byName.entries()].map(([name, value]) => ({ name, value })).sort((a, b) => b.value - a.value)
-    if (sorted.length <= MAX_CATEGORIES) return sorted
-    const head = sorted.slice(0, MAX_CATEGORIES - 1)
-    const rest = sorted.slice(MAX_CATEGORIES - 1).reduce((sum, item) => sum + item.value, 0)
-    return [...head, { name: 'Khác', value: rest }]
+    const grandTotal = sorted.reduce((sum, item) => sum + item.value, 0)
+    let rows = sorted
+    if (sorted.length > MAX_CATEGORIES) {
+      const head = sorted.slice(0, MAX_CATEGORIES - 1)
+      const rest = sorted.slice(MAX_CATEGORIES - 1).reduce((sum, item) => sum + item.value, 0)
+      rows = [...head, { name: 'Khác', value: rest }]
+    }
+    return rows.map((row) => ({ ...row, percent: grandTotal > 0 ? (row.value / grandTotal) * 100 : 0 }))
   }, [filteredSessions])
 
   if (monthlyData.length === 0) return null
@@ -124,16 +130,10 @@ export default function RoomExpenseCharts({ allSessions = [], filteredSessions =
         marginTop: 16,
       }}
     >
-      {/* Chart 1: monthly spending stacked by payer */}
+      {/* Chart 1: total spending per month; the filtered month is emphasised */}
       <div style={cardStyle}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 6 }}>
-          <div style={titleStyle}>
-            <BarChart3 size={16} style={{ color: 'var(--primary)' }} /> Chi phí theo tháng
-          </div>
-          <div style={{ display: 'flex', gap: 12 }}>
-            <LegendItem color={PAYER1_COLOR} label={`${payer1} ứng`} />
-            <LegendItem color={PAYER2_COLOR} label={`${payer2} ứng`} />
-          </div>
+        <div style={{ ...titleStyle, marginBottom: 6 }}>
+          <BarChart3 size={16} style={{ color: 'var(--primary)' }} /> Chi phí theo tháng
         </div>
         <div style={{ width: '100%', height: 240 }}>
           <ResponsiveContainer width="100%" height="100%">
@@ -149,23 +149,15 @@ export default function RoomExpenseCharts({ allSessions = [], filteredSessions =
                   return (
                     <TooltipBox
                       title={formatMonthDisplay(row.month)}
-                      rows={[
-                        { label: 'Tổng chi', value: row.total },
-                        { label: `${payer1} ứng`, value: row.payer1, color: PAYER1_COLOR },
-                        { label: `${payer2} ứng`, value: row.payer2, color: PAYER2_COLOR },
-                      ]}
+                      rows={[{ label: 'Tổng chi', value: row.total, color: MONTH_COLOR }]}
+                      footer={formatMonthChange(row.change)}
                     />
                   )
                 }}
               />
-              <Bar dataKey="payer1" stackId="paid" fill={PAYER1_COLOR} maxBarSize={44} isAnimationActive={false}>
+              <Bar dataKey="total" fill={MONTH_COLOR} radius={[4, 4, 0, 0]} maxBarSize={44} isAnimationActive={false}>
                 {monthlyData.map((row) => (
-                  <Cell key={row.month} fillOpacity={isDimmed(row) ? 0.3 : 1} style={{ stroke: 'var(--bg)', strokeWidth: 2 }} />
-                ))}
-              </Bar>
-              <Bar dataKey="payer2" stackId="paid" fill={PAYER2_COLOR} radius={[4, 4, 0, 0]} maxBarSize={44} isAnimationActive={false}>
-                {monthlyData.map((row) => (
-                  <Cell key={row.month} fillOpacity={isDimmed(row) ? 0.3 : 1} style={{ stroke: 'var(--bg)', strokeWidth: 2 }} />
+                  <Cell key={row.month} fillOpacity={isDimmed(row) ? 0.3 : 1} />
                 ))}
                 {/* Label only the emphasised month (or the latest one) to keep the chart quiet */}
                 <LabelList
@@ -199,7 +191,7 @@ export default function RoomExpenseCharts({ allSessions = [], filteredSessions =
         ) : (
           <div style={{ width: '100%', height: categoryHeight }}>
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={categoryData} layout="vertical" margin={{ top: 0, right: 56, left: 0, bottom: 0 }} barCategoryGap="22%">
+              <BarChart data={categoryData} layout="vertical" margin={{ top: 0, right: 92, left: 0, bottom: 0 }} barCategoryGap="22%">
                 <CartesianGrid stroke="var(--border)" strokeDasharray="3 3" horizontal={false} />
                 <XAxis type="number" tickFormatter={formatAxisMoney} tickLine={false} axisLine={false} stroke="var(--text-secondary)" fontSize={11} />
                 <YAxis type="category" dataKey="name" width={140} tickLine={false} axisLine={false} stroke="var(--text-secondary)" fontSize={11} />
@@ -208,16 +200,25 @@ export default function RoomExpenseCharts({ allSessions = [], filteredSessions =
                   content={({ active, payload }) => {
                     if (!active || !payload?.length) return null
                     const row = payload[0].payload
-                    return <TooltipBox title={row.name} rows={[{ label: scopeLabel, value: row.value, color: CATEGORY_COLOR }]} />
+                    return (
+                      <TooltipBox
+                        title={row.name}
+                        rows={[{ label: scopeLabel, value: row.value, color: CATEGORY_COLOR }]}
+                        footer={`Chiếm ${formatPercent(row.percent)} tổng chi phí`}
+                      />
+                    )
                   }}
                 />
                 <Bar dataKey="value" fill={CATEGORY_COLOR} radius={[0, 4, 4, 0]} maxBarSize={22} isAnimationActive={false}>
                   <LabelList
                     dataKey="value"
                     position="right"
-                    content={({ x, y, width, height, value }) => (
+                    content={({ x, y, width, height, value, index }) => (
                       <text x={x + width + 6} y={y + height / 2} dominantBaseline="central" fontSize={11} fontWeight={700} style={{ fill: 'var(--text)' }}>
                         {formatAxisMoney(value)}
+                        <tspan fontWeight={600} style={{ fill: 'var(--text-secondary)' }}>
+                          {` · ${formatPercent(categoryData[index]?.percent)}`}
+                        </tspan>
                       </text>
                     )}
                   />
